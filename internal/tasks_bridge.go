@@ -1,0 +1,583 @@
+package internal
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/kdlbs/kandev/pluginsdk"
+)
+
+type OpenComponentTaskRequest struct {
+	ComponentID    string   `json:"component_id"`
+	WorkflowID     string   `json:"workflow_id"`
+	AgentProfileID string   `json:"agent_profile_id"`
+	RepoIDs        []string `json:"repo_ids"`
+	SyncSubtasks   bool     `json:"sync_subtasks"`
+	StartAgent     bool     `json:"start_agent"`
+}
+
+type OpenComponentTaskResult struct {
+	Task            *pluginsdk.Task `json:"task"`
+	Created         bool            `json:"created"`
+	SubtasksCreated int             `json:"subtasks_created"`
+}
+
+type LaunchIssueSubtaskRequest struct {
+	IssueID        string `json:"issue_id"`
+	WorkflowID     string `json:"workflow_id"`
+	AgentProfileID string `json:"agent_profile_id"`
+	StartAgent     bool   `json:"start_agent"`
+}
+
+type SaveArtifactRequest struct {
+	Scope       string `json:"scope"` // "project" | "component"
+	TargetID    string `json:"target_id"`
+	Title       string `json:"title"`
+	Content     string `json:"content"`
+	Filename    string `json:"filename"`
+	Kind        string `json:"kind"`
+	PublishMode string `json:"publish_mode"` // "manual" | "auto"
+}
+
+func (p *BlagoPlugin) OpenOrCreateComponentTask(ctx context.Context, userID, workspaceID string, req OpenComponentTaskRequest) (*OpenComponentTaskResult, error) {
+	if _, err := p.CheckComponentAccess(ctx, userID, req.ComponentID); err != nil {
+		return nil, err
+	}
+	host := p.Host()
+	if host == nil {
+		return nil, errors.New("plugin host is not connected")
+	}
+	comp, err := p.store.GetComponent(ctx, req.ComponentID)
+	if err != nil || comp == nil {
+		return nil, fmt.Errorf("компонент #%s не найден", req.ComponentID)
+	}
+	proj, _ := p.store.GetProject(ctx, comp.ProjectBlagoID)
+
+	if len(req.RepoIDs) > 0 {
+		if err := p.store.UpdateComponentRepos(ctx, comp.BlagoID, req.RepoIDs); err == nil {
+			comp.RepoIDs = req.RepoIDs
+		}
+	}
+
+	// Check if existing linked root task is still alive
+	if comp.RootTaskID != "" {
+		if existing, gerr := host.Tasks().Get(ctx, comp.RootTaskID); gerr == nil && existing != nil && existing.ArchivedAt == nil {
+			createdSubs := 0
+			if req.SyncSubtasks {
+				createdSubs, _ = p.syncComponentSubtasksLocked(ctx, userID, workspaceID, comp, existing.ID, req.AgentProfileID)
+			}
+			return &OpenComponentTaskResult{
+				Task:            existing,
+				Created:         false,
+				SubtasksCreated: createdSubs,
+			}, nil
+		}
+	}
+
+	if len(comp.RepoIDs) == 0 {
+		return nil, errors.New("выберите хотя бы один репозиторий для компонента")
+	}
+	workflowID := strings.TrimSpace(req.WorkflowID)
+	if workflowID == "" {
+		wf, werr := p.pickDefaultWorkflow(ctx, workspaceID, false)
+		if werr != nil {
+			return nil, werr
+		}
+		workflowID = wf.ID
+	}
+
+	repos := make([]pluginsdk.PluginTaskRepository, 0, len(comp.RepoIDs))
+	for _, rid := range comp.RepoIDs {
+		rid = strings.TrimSpace(rid)
+		if rid != "" {
+			repos = append(repos, pluginsdk.PluginTaskRepository{RepositoryID: rid})
+		}
+	}
+
+	projTitle := ""
+	if proj != nil {
+		projTitle = proj.Title
+	}
+	desc := buildComponentTaskDescription(comp, projTitle)
+	input := pluginsdk.CreateTaskInput{
+		WorkspaceID:  workspaceID,
+		WorkflowID:   workflowID,
+		Title:        fmt.Sprintf("[#%s] %s", comp.BlagoID, comp.Title),
+		Description:  desc,
+		StartAgent:   req.StartAgent,
+		Repositories: repos,
+		Metadata: map[string]any{
+			"blago_kind":         "component",
+			"blago_component_id": comp.BlagoID,
+			"blago_project_id":   comp.ProjectBlagoID,
+		},
+	}
+	if strings.TrimSpace(req.AgentProfileID) != "" {
+		ap := strings.TrimSpace(req.AgentProfileID)
+		input.Launch = &pluginsdk.PluginTaskLaunchOptions{AgentProfileID: &ap}
+	}
+
+	created, err := host.Tasks().Create(ctx, input)
+	if err != nil {
+		return nil, fmt.Errorf("create component task: %w", err)
+	}
+	_ = p.store.UpdateComponentRootTask(ctx, comp.BlagoID, created.ID)
+	_ = p.store.UpsertTaskLink(ctx, TaskLink{
+		Kind:    "component",
+		BlagoID: comp.BlagoID,
+		TaskID:  created.ID,
+	})
+
+	createdSubs := 0
+	if req.SyncSubtasks {
+		createdSubs, _ = p.syncComponentSubtasksLocked(ctx, userID, workspaceID, comp, created.ID, req.AgentProfileID)
+	}
+	return &OpenComponentTaskResult{
+		Task:            created,
+		Created:         true,
+		SubtasksCreated: createdSubs,
+	}, nil
+}
+
+func (p *BlagoPlugin) syncComponentSubtasksLocked(ctx context.Context, userID, workspaceID string, comp *Component, rootTaskID, agentProfileID string) (int, error) {
+	issues := p.getComponentIssues(ctx, userID, comp.BlagoID)
+	devWf, err := p.pickDefaultWorkflow(ctx, workspaceID, true)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, iss := range issues {
+		if iss.SubtaskID != "" {
+			continue
+		}
+		if isClosedBlagoStatus(iss.Status) {
+			continue
+		}
+		if strings.Contains(iss.Title, "Управление производством") || strings.Contains(iss.Title, "[MASTER]") {
+			continue
+		}
+		if _, cerr := p.createSubtaskForIssue(ctx, workspaceID, comp, rootTaskID, devWf.ID, agentProfileID, iss, false); cerr == nil {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func (p *BlagoPlugin) LaunchIssueSubtask(ctx context.Context, userID, workspaceID string, req LaunchIssueSubtaskRequest) (*pluginsdk.Task, error) {
+	host := p.Host()
+	if host == nil {
+		return nil, errors.New("plugin host is not connected")
+	}
+	var target *BlagoIssue
+	for _, iss := range p.getIssuesForUser(userID) {
+		if iss.ID == req.IssueID {
+			cp := iss
+			target = &cp
+			break
+		}
+	}
+	if target == nil {
+		return nil, fmt.Errorf("задача %s не найдена в кэше Благороста", req.IssueID)
+	}
+	if _, err := p.CheckComponentAccess(ctx, userID, target.ComponentID); err != nil {
+		return nil, err
+	}
+	if link, _ := p.store.GetTaskLink(ctx, "issue", target.ID); link != nil && link.TaskID != "" {
+		if existing, gerr := host.Tasks().Get(ctx, link.TaskID); gerr == nil && existing != nil && existing.ArchivedAt == nil {
+			return existing, nil
+		}
+	}
+	comp, err := p.store.GetComponent(ctx, target.ComponentID)
+	if err != nil || comp == nil {
+		return nil, fmt.Errorf("компонент #%s не найден", target.ComponentID)
+	}
+	if comp.RootTaskID == "" {
+		return nil, errors.New("сначала откройте задачу компонента (нажмите «Взять в работу»)")
+	}
+	workflowID := strings.TrimSpace(req.WorkflowID)
+	if workflowID == "" {
+		wf, werr := p.pickDefaultWorkflow(ctx, workspaceID, true)
+		if werr != nil {
+			return nil, werr
+		}
+		workflowID = wf.ID
+	}
+	return p.createSubtaskForIssue(ctx, workspaceID, comp, comp.RootTaskID, workflowID, req.AgentProfileID, *target, req.StartAgent)
+}
+
+func (p *BlagoPlugin) createSubtaskForIssue(
+	ctx context.Context,
+	workspaceID string,
+	comp *Component,
+	parentTaskID, workflowID, agentProfileID string,
+	iss BlagoIssue,
+	startAgent bool,
+) (*pluginsdk.Task, error) {
+	host := p.Host()
+	if host == nil {
+		return nil, errors.New("plugin host is not connected")
+	}
+	repos := make([]pluginsdk.PluginTaskRepository, 0, len(comp.RepoIDs))
+	for _, rid := range comp.RepoIDs {
+		if rid != "" {
+			repos = append(repos, pluginsdk.PluginTaskRepository{RepositoryID: rid})
+		}
+	}
+	parentID := parentTaskID
+	desc := fmt.Sprintf("Задача Благороста **%s** (компонент #%s «%s»).\n\n%s\n\nКоммиты оформлять в формате `[%s][@ant] <тип>: <действие> — <зачем>`.",
+		iss.ID, comp.BlagoID, comp.Title, strings.TrimSpace(iss.Description), iss.ID)
+
+	input := pluginsdk.CreateTaskInput{
+		WorkspaceID:  workspaceID,
+		WorkflowID:   workflowID,
+		ParentID:     &parentID,
+		Title:        fmt.Sprintf("[%s] %s", iss.ID, iss.Title),
+		Description:  desc,
+		StartAgent:   startAgent,
+		Repositories: repos,
+		Metadata: map[string]any{
+			"blago_kind":         "issue",
+			"blago_issue_id":     iss.ID,
+			"blago_component_id": comp.BlagoID,
+			"blago_project_id":   comp.ProjectBlagoID,
+		},
+	}
+	if strings.TrimSpace(agentProfileID) != "" {
+		ap := strings.TrimSpace(agentProfileID)
+		input.Launch = &pluginsdk.PluginTaskLaunchOptions{AgentProfileID: &ap}
+	}
+	created, err := host.Tasks().Create(ctx, input)
+	if err != nil {
+		return nil, fmt.Errorf("create subtask for %s: %w", iss.ID, err)
+	}
+	_ = p.store.UpsertTaskLink(ctx, TaskLink{
+		Kind:     "issue",
+		BlagoID:  iss.ID,
+		TaskID:   created.ID,
+		ParentID: parentTaskID,
+	})
+	return created, nil
+}
+
+func (p *BlagoPlugin) pickDefaultWorkflow(ctx context.Context, workspaceID string, preferDevelopment bool) (*pluginsdk.Workflow, error) {
+	host := p.Host()
+	if host == nil {
+		return nil, errors.New("plugin host is not connected")
+	}
+	wfs, _, err := host.Workflows().List(ctx, workspaceID, pluginsdk.Page{Limit: 50})
+	if err != nil {
+		return nil, fmt.Errorf("list workflows: %w", err)
+	}
+	if len(wfs) == 0 {
+		return nil, errors.New("в воркспейсе нет доступных Workflows")
+	}
+	if preferDevelopment {
+		for i := range wfs {
+			if strings.EqualFold(wfs[i].Name, "Development") {
+				return &wfs[i], nil
+			}
+		}
+	} else {
+		for i := range wfs {
+			if strings.Contains(strings.ToLower(wfs[i].Name), "полный релиз") {
+				return &wfs[i], nil
+			}
+		}
+	}
+	return &wfs[0], nil
+}
+
+func buildComponentTaskDescription(comp *Component, projectTitle string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Компонент Благороста **#%s — %s**", comp.BlagoID, comp.Title)
+	if projectTitle != "" {
+		fmt.Fprintf(&b, " (проект «%s»)", projectTitle)
+	}
+	b.WriteString(".\n\n")
+	if strings.TrimSpace(comp.Description) != "" {
+		b.WriteString(strings.TrimSpace(comp.Description))
+		b.WriteString("\n\n")
+	}
+	b.WriteString("### Инструменты Благороста (MCP)\n")
+	b.WriteString("- `get_component` — получить описание, артефакты и задачи компонента.\n")
+	b.WriteString("- `search_artifacts` / `read_artifact` / `save_artifact` — работа с PRD, архитектурой, UX и документацией.\n")
+	b.WriteString("- `query_project_chat` / `list_project_meetings` — контекст переписки и звонков проекта.\n")
+	b.WriteString("- `create_issue` / `sync_subtasks` — создание задач в Благоросте и подзадач в BLAGODEV.\n")
+	return b.String()
+}
+
+var frontmatterStatusRE = regexp.MustCompile(`(?m)^status:\s*.*$`)
+
+func (p *BlagoPlugin) UpdateIssueStatusInBlago(ctx context.Context, userID, issueID, newStatus string) error {
+	newStatus = strings.ToUpper(strings.TrimSpace(newStatus))
+	if newStatus == "" {
+		return errors.New("status обязателен")
+	}
+	tr, acct, err := p.getUserTransport(userID)
+	if err != nil {
+		return err
+	}
+	issueFile := findIssueFile(acct.BlagoDir, issueID)
+	if issueFile == "" {
+		return fmt.Errorf("файл задачи %s не найден в кэше Благороста", issueID)
+	}
+	raw, err := os.ReadFile(issueFile)
+	if err != nil {
+		return err
+	}
+	updated := frontmatterStatusRE.ReplaceAllString(string(raw), "status: "+newStatus)
+	if updated == string(raw) {
+		return nil
+	}
+	if err := os.WriteFile(issueFile, []byte(updated), 0o644); err != nil {
+		return err
+	}
+	// Update in-memory cache immediately
+	p.issuesMu.Lock()
+	if list, ok := p.userIssues[userID]; ok {
+		for i := range list {
+			if list[i].ID == issueID {
+				list[i].Status = newStatus
+			}
+		}
+		p.userIssues[userID] = list
+	}
+	p.issuesMu.Unlock()
+
+	rel, err := filepath.Rel(acct.BlagoDir, issueFile)
+	if err != nil {
+		return err
+	}
+	go func() {
+		pctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		_ = tr.PushPaths(pctx, []string{rel})
+	}()
+	return nil
+}
+
+func (p *BlagoPlugin) CreateIssueInBlago(ctx context.Context, userID, workspaceID, componentID, title, description string, createSubtask bool) (string, *pluginsdk.Task, error) {
+	if _, err := p.CheckComponentAccess(ctx, userID, componentID); err != nil {
+		return "", nil, err
+	}
+	tr, acct, err := p.getUserTransport(userID)
+	if err != nil {
+		return "", nil, err
+	}
+	issueID, err := tr.CreateIssue(ctx, componentID, title, description)
+	if err != nil {
+		return "", nil, err
+	}
+	_ = p.indexUserBlagoDir(ctx, userID, acct.BlagoDir)
+
+	var sub *pluginsdk.Task
+	if createSubtask && issueID != "" && workspaceID != "" {
+		if created, serr := p.LaunchIssueSubtask(ctx, userID, workspaceID, LaunchIssueSubtaskRequest{
+			IssueID:    issueID,
+			StartAgent: false,
+		}); serr == nil {
+			sub = created
+		}
+	}
+	return issueID, sub, nil
+}
+
+func (p *BlagoPlugin) SaveArtifact(ctx context.Context, userID string, req SaveArtifactRequest) (*Artifact, error) {
+	if req.Scope != "project" && req.Scope != "component" {
+		return nil, errors.New("scope должен быть 'project' или 'component'")
+	}
+	var acct *UserAccount
+	var err error
+	var baseDir string
+	if req.Scope == "project" {
+		acct, err = p.CheckProjectAccess(ctx, userID, req.TargetID)
+		if err != nil {
+			return nil, err
+		}
+		baseDir, err = p.resolveProjectDirForUser(ctx, userID, req.TargetID)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		acct, err = p.CheckComponentAccess(ctx, userID, req.TargetID)
+		if err != nil {
+			return nil, err
+		}
+		comp, cerr := p.store.GetComponent(ctx, req.TargetID)
+		if cerr != nil || comp == nil {
+			return nil, fmt.Errorf("компонент #%s не найден", req.TargetID)
+		}
+		projDir, perr := p.resolveProjectDirForUser(ctx, userID, comp.ProjectBlagoID)
+		if perr != nil {
+			return nil, perr
+		}
+		baseDir = filepath.Join(projDir, "components", comp.Slug)
+	}
+
+	reqDir := filepath.Join(baseDir, "requirements")
+	if err := os.MkdirAll(reqDir, 0o755); err != nil {
+		return nil, err
+	}
+	filename := strings.TrimSpace(req.Filename)
+	if filename == "" {
+		filename = slugifyFilename(req.Title) + ".md"
+	}
+	if !strings.HasSuffix(filename, ".md") {
+		filename += ".md"
+	}
+	fullPath := filepath.Join(reqDir, filepath.Base(filename))
+	body := req.Content
+	if !strings.HasPrefix(strings.TrimSpace(body), "---") {
+		body = fmt.Sprintf("---\ntitle: %q\ntype: %s\n---\n\n%s\n", req.Title, defaultStr(req.Kind, "doc"), body)
+	}
+	if err := os.WriteFile(fullPath, []byte(body), 0o644); err != nil {
+		return nil, err
+	}
+	publishMode := req.PublishMode
+	if publishMode != "auto" {
+		publishMode = "manual"
+	}
+	publishStatus := "pending_approval"
+	if publishMode == "auto" {
+		if tr, _, terr := p.getUserTransport(userID); terr == nil {
+			if rel, rerr := filepath.Rel(acct.BlagoDir, fullPath); rerr == nil {
+				if perr := tr.PushPaths(ctx, []string{rel}); perr == nil {
+					publishStatus = "published"
+				}
+			}
+		}
+	}
+	art := Artifact{
+		ID:            fmt.Sprintf("%s:%s:%s", req.Scope, req.TargetID, filepath.Base(fullPath)),
+		Scope:         req.Scope,
+		ScopeID:       req.TargetID,
+		Kind:          classifyArtifactKind(fullPath, req.Title, req.Kind),
+		Title:         req.Title,
+		FilePath:      fullPath,
+		PublishMode:   publishMode,
+		PublishStatus: publishStatus,
+		Content:       req.Content,
+		UpdatedAt:     time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := p.store.UpsertArtifact(ctx, art); err != nil {
+		return nil, err
+	}
+	return &art, nil
+}
+
+func (p *BlagoPlugin) PublishArtifact(ctx context.Context, userID, artifactID string) (*Artifact, error) {
+	art, err := p.store.GetArtifact(ctx, artifactID)
+	if err != nil || art == nil {
+		return nil, fmt.Errorf("артефакт %s не найден", artifactID)
+	}
+	if art.Scope == "project" {
+		if _, err := p.CheckProjectAccess(ctx, userID, art.ScopeID); err != nil {
+			return nil, err
+		}
+	} else {
+		if _, err := p.CheckComponentAccess(ctx, userID, art.ScopeID); err != nil {
+			return nil, err
+		}
+	}
+	tr, acct, err := p.getUserTransport(userID)
+	if err != nil {
+		return nil, err
+	}
+	rel, err := filepath.Rel(acct.BlagoDir, art.FilePath)
+	if err != nil {
+		return nil, err
+	}
+	if err := tr.PushPaths(ctx, []string{rel}); err != nil {
+		return nil, err
+	}
+	_ = p.store.UpdateArtifactPublishStatus(ctx, art.ID, "published", art.BlagoReqID)
+	art.PublishStatus = "published"
+	return art, nil
+}
+
+func (p *BlagoPlugin) HandleTaskEvent(ctx context.Context, ev *pluginsdk.Event) error {
+	if ev == nil || ev.Payload == nil {
+		return nil
+	}
+	taskID := firstString(ev.Payload, "task_id", "id")
+	if taskID == "" {
+		if taskObj, ok := ev.Payload["task"].(map[string]any); ok {
+			taskID = firstString(taskObj, "id")
+		}
+	}
+	if taskID == "" {
+		return nil
+	}
+	link, err := p.store.GetTaskLinkByTaskID(ctx, taskID)
+	if err != nil || link == nil || link.Kind != "issue" {
+		return nil
+	}
+	state := firstString(ev.Payload, "state", "new_state", "to_state")
+	if state == "" {
+		if taskObj, ok := ev.Payload["task"].(map[string]any); ok {
+			state = firstString(taskObj, "state")
+		}
+	}
+	blagoStatus := mapKandevStateToBlago(state)
+	if blagoStatus == "" {
+		return nil
+	}
+	accounts, err := p.store.ListActiveUserAccounts(ctx)
+	if err != nil || len(accounts) == 0 {
+		return nil
+	}
+	_ = p.UpdateIssueStatusInBlago(ctx, accounts[0].UserID, link.BlagoID, blagoStatus)
+	return nil
+}
+
+func mapKandevStateToBlago(state string) string {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "completed", "done":
+		return "DONE"
+	case "in_progress", "running", "working", "started":
+		return "IN_PROGRESS"
+	case "review", "in_review":
+		return "IN_REVIEW"
+	case "cancelled", "canceled":
+		return "CANCELLED"
+	case "backlog", "todo", "pending":
+		return "TODO"
+	default:
+		return ""
+	}
+}
+
+func isClosedBlagoStatus(status string) bool {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "DONE", "COMPLETED", "CLOSED", "CANCELLED", "CANCELED":
+		return true
+	default:
+		return false
+	}
+}
+
+var nonSlugRE = regexp.MustCompile(`[^a-zA-Z0-9а-яА-ЯёЁ_-]+`)
+
+func slugifyFilename(title string) string {
+	s := strings.Trim(nonSlugRE.ReplaceAllString(strings.ToLower(strings.TrimSpace(title)), "-"), "-")
+	if s == "" {
+		return fmt.Sprintf("artifact-%d", time.Now().Unix())
+	}
+	if len([]rune(s)) > 48 {
+		s = string([]rune(s)[:48])
+	}
+	return s
+}
+
+func defaultStr(s, fallback string) string {
+	if strings.TrimSpace(s) == "" {
+		return fallback
+	}
+	return s
+}

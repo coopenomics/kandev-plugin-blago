@@ -1,0 +1,262 @@
+id: "kandev-plugin-blago"
+api_version: 2
+version: "0.1.0"
+display_name: "Благорост"
+description: "Мост Благороста с BLAGODEV: проекты и компоненты как нативные задачи, задачи Благороста как подзадачи, артефакты, чаты/звонки, таймер Мастера и MCP-инструменты."
+author: "coopenomics"
+categories: ["connector", "tools"]
+repo_url: "https://github.com/coopenomics/kandev-plugin-blago"
+min_kandev_version: "v0.109.0"
+
+runtime:
+  type: binary
+  executables:
+    linux-amd64: "server/plugin-linux-amd64"
+
+capabilities:
+  user_state: true
+  events:
+    - "task.*"
+  api_read:
+    - "tasks"
+    - "workspaces"
+    - "workflows"
+    - "repositories"
+    - "agent_profiles"
+  api_write:
+    - "tasks"
+
+actions:
+  - key: "blago.me"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 16384
+  - key: "blago.login"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 16384
+  - key: "blago.login2fa"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 16384
+  - key: "blago.logout"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 4096
+  - key: "blago.sync"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 4096
+  - key: "blago.catalog"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 4096
+  - key: "blago.projects"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 4096
+  - key: "blago.component"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 16384
+  - key: "blago.component.repos"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 16384
+  - key: "blago.component.open_task"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 32768
+  - key: "blago.issue.launch"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 32768
+  - key: "blago.issue.status"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 16384
+  - key: "blago.artifact.get"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 16384
+  - key: "blago.artifact.save"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 1048576
+  - key: "blago.artifact.publish"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 16384
+  - key: "blago.context.chat"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 16384
+  - key: "blago.context.meetings"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 16384
+  - key: "blago.time.active"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 4096
+  - key: "blago.time.get"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 16384
+  - key: "blago.time.start"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 16384
+  - key: "blago.time.stop"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 16384
+  - key: "blago.time.manual"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 16384
+
+agent_tools:
+  - name: "list_projects"
+    description: "List all Blagorost projects and their components from the live Blagorost index."
+    surfaces: ["kanban-task", "automation", "coordinator"]
+    invocation_scope: "instance"
+    annotations:
+      read_only_hint: true
+    input_schema:
+      type: object
+      properties:
+        include_components:
+          type: boolean
+          description: "Include nested components (default true)."
+  - name: "get_component"
+    description: "Get full details of a Blagorost component: description, repositories, artifacts, issues, and linked BLAGODEV root task."
+    surfaces: ["kanban-task", "automation", "coordinator"]
+    invocation_scope: "instance"
+    annotations:
+      read_only_hint: true
+    input_schema:
+      type: object
+      required: ["component_id"]
+      properties:
+        component_id:
+          type: string
+          description: "Numeric Blagorost component ID (e.g. '79')."
+  - name: "search_artifacts"
+    description: "Search across all Blagorost requirements, PRDs, architectures, UX specs, and docs."
+    surfaces: ["kanban-task", "automation", "coordinator"]
+    invocation_scope: "instance"
+    annotations:
+      read_only_hint: true
+    input_schema:
+      type: object
+      required: ["query"]
+      properties:
+        query:
+          type: string
+          description: "Case-insensitive search substring."
+        project_id:
+          type: string
+        component_id:
+          type: string
+  - name: "read_artifact"
+    description: "Read full content and metadata of a Blagorost artifact by artifact ID."
+    surfaces: ["kanban-task", "automation", "coordinator"]
+    invocation_scope: "instance"
+    annotations:
+      read_only_hint: true
+    input_schema:
+      type: object
+      required: ["artifact_id"]
+      properties:
+        artifact_id:
+          type: string
+  - name: "save_artifact"
+    description: "Save a new artifact (PRD, architecture, UX, diagram, doc) into the canonical Blagorost folder."
+    surfaces: ["kanban-task", "automation"]
+    invocation_scope: "task"
+    input_schema:
+      type: object
+      required: ["scope", "target_id", "title", "content"]
+      properties:
+        scope:
+          type: string
+          description: "'project' or 'component'"
+        target_id:
+          type: string
+        title:
+          type: string
+        content:
+          type: string
+        filename:
+          type: string
+        kind:
+          type: string
+        publish_mode:
+          type: string
+          description: "'manual' (default) or 'auto'"
+  - name: "query_project_chat"
+    description: "Read recent messages from a parent project's Blagorost chat (messages/*.md)."
+    surfaces: ["kanban-task", "automation", "coordinator"]
+    invocation_scope: "instance"
+    annotations:
+      read_only_hint: true
+    input_schema:
+      type: object
+      required: ["project_id"]
+      properties:
+        project_id:
+          type: string
+        days:
+          type: number
+        query:
+          type: string
+  - name: "list_project_meetings"
+    description: "List call transcriptions and memos (meetings/*.md) for a project, or read a specific meeting."
+    surfaces: ["kanban-task", "automation", "coordinator"]
+    invocation_scope: "instance"
+    annotations:
+      read_only_hint: true
+    input_schema:
+      type: object
+      required: ["project_id"]
+      properties:
+        project_id:
+          type: string
+        meeting_name:
+          type: string
+  - name: "create_issue"
+    description: "Create a new issue/epic in Blagorost under a component via FIFO blago CLI queue and optionally create a native BLAGODEV subtask under the component task."
+    surfaces: ["kanban-task", "automation"]
+    invocation_scope: "task"
+    input_schema:
+      type: object
+      required: ["component_id", "title"]
+      properties:
+        component_id:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+        create_subtask:
+          type: boolean
+          description: "If true and the component has a linked BLAGODEV task, also create a native subtask."
+  - name: "sync_subtasks"
+    description: "Ensure native BLAGODEV subtasks exist for open Blagorost issues under a component's root task."
+    surfaces: ["kanban-task", "automation"]
+    invocation_scope: "task"
+    input_schema:
+      type: object
+      required: ["component_id"]
+      properties:
+        component_id:
+          type: string
+
+ui:
+  bundle: "/ui/bundle.js"
+  pages:
+    - key: "blago-main"
+      surface: "main-nav"
+      path: "/blago"
+      title: "Благорост"

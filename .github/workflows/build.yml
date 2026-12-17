@@ -1,0 +1,69 @@
+name: Build kandev-plugin-blago (linux/amd64)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-amd64:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout plugin
+        uses: actions/checkout@v4
+        with:
+          path: plugin
+
+      - name: Checkout conveyor pluginsdk
+        uses: actions/checkout@v4
+        with:
+          repository: coopenomics/conveyor
+          path: conveyor
+          sparse-checkout: |
+            pluginsdk
+
+      - name: Setup Go 1.26.0
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.0"
+
+      - name: Tidy and build plugin binary (linux/amd64, CGO=0)
+        working-directory: plugin
+        env:
+          GOOS: linux
+          GOARCH: amd64
+          CGO_ENABLED: "0"
+        run: |
+          go mod tidy
+          mkdir -p dist/server dist/ui
+          go build -trimpath -ldflags="-s -w" -o dist/server/plugin-linux-amd64 .
+          cp manifest.yaml dist/manifest.yaml
+          cp ui/bundle.js dist/ui/bundle.js
+
+      - name: Package plugin bundle
+        working-directory: plugin
+        run: |
+          tar -czf kandev-plugin-blago-linux-amd64.tar.gz -C dist .
+          sha256sum kandev-plugin-blago-linux-amd64.tar.gz > kandev-plugin-blago-linux-amd64.tar.gz.sha256
+
+      - name: Publish rolling release latest-main
+        working-directory: plugin
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHA_SHORT="${GITHUB_SHA::8}"
+          if gh release view latest-main >/dev/null 2>&1; then
+            gh release upload latest-main \
+              kandev-plugin-blago-linux-amd64.tar.gz \
+              kandev-plugin-blago-linux-amd64.tar.gz.sha256 \
+              --clobber
+          else
+            gh release create latest-main \
+              kandev-plugin-blago-linux-amd64.tar.gz \
+              kandev-plugin-blago-linux-amd64.tar.gz.sha256 \
+              --title "kandev-plugin-blago (latest-main)" \
+              --notes "Built from commit ${SHA_SHORT}"
+          fi

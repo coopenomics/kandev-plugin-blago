@@ -1,0 +1,606 @@
+package internal
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kdlbs/kandev/pluginsdk"
+)
+
+type BlagoPlugin struct {
+	pluginsdk.UnimplementedPlugin
+
+	dataDir  string
+	blagoBin string
+	store    *Store
+
+	transportsMu sync.Mutex
+	transports   map[string]*CLITransport
+
+	pendingMu     sync.Mutex
+	pendingLogins map[string]*pendingPTYLogin
+
+	syncingMu sync.Mutex
+	syncing   map[string]bool
+
+	issuesMu   sync.RWMutex
+	userIssues map[string][]BlagoIssue
+
+	stopBg chan struct{}
+}
+
+var (
+	_ pluginsdk.Plugin          = (*BlagoPlugin)(nil)
+	_ pluginsdk.ActionHandler   = (*BlagoPlugin)(nil)
+	_ pluginsdk.AgentToolPlugin = (*BlagoPlugin)(nil)
+)
+
+func NewBlagoPlugin(dataDir string) (*BlagoPlugin, error) {
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		return nil, err
+	}
+	store, err := OpenStore(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	blagoBin := os.Getenv("BLAGO_BIN")
+	if strings.TrimSpace(blagoBin) == "" {
+		blagoBin = "blago"
+	}
+	p := &BlagoPlugin{
+		dataDir:       dataDir,
+		blagoBin:      blagoBin,
+		store:         store,
+		transports:    make(map[string]*CLITransport),
+		pendingLogins: make(map[string]*pendingPTYLogin),
+		syncing:       make(map[string]bool),
+		userIssues:    make(map[string][]BlagoIssue),
+		stopBg:        make(chan struct{}),
+	}
+	go p.backgroundSyncLoop()
+	return p, nil
+}
+
+func (p *BlagoPlugin) Close() {
+	close(p.stopBg)
+	p.transportsMu.Lock()
+	for id, tr := range p.transports {
+		tr.Close()
+		delete(p.transports, id)
+	}
+	p.transportsMu.Unlock()
+	_ = p.store.Close()
+}
+
+func (p *BlagoPlugin) backgroundSyncLoop() {
+	// Warm local index on startup without waiting for blago pull
+	if accts, err := p.store.ListActiveUserAccounts(context.Background()); err == nil {
+		for _, a := range accts {
+			if a.BlagoDir != "" {
+				_ = p.indexUserBlagoDir(context.Background(), a.UserID, a.BlagoDir)
+			}
+		}
+	}
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-p.stopBg:
+			return
+		case <-ticker.C:
+			accts, err := p.store.ListActiveUserAccounts(context.Background())
+			if err != nil {
+				continue
+			}
+			for _, a := range accts {
+				p.TriggerUserSyncAsync(a.UserID)
+			}
+		}
+	}
+}
+
+func (p *BlagoPlugin) OnEvent(ctx context.Context, e *pluginsdk.Event) error {
+	if e == nil {
+		return nil
+	}
+	if strings.HasPrefix(e.EventType, "task.") {
+		return p.HandleTaskEvent(ctx, e)
+	}
+	return nil
+}
+
+func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginActionRequest) (*pluginsdk.PluginActionResponse, error) {
+	actorID := strings.TrimSpace(req.Context.ActorID)
+	if actorID == "" {
+		actorID = "default-user"
+	}
+	workspaceID := strings.TrimSpace(req.Context.WorkspaceID)
+
+	var body map[string]any
+	if len(req.Body) > 0 {
+		_ = json.Unmarshal(req.Body, &body)
+	}
+	if body == nil {
+		body = map[string]any{}
+	}
+
+	switch req.ActionKey {
+	case "blago.me":
+		acct, err := p.store.GetUserAccount(ctx, actorID)
+		if err != nil {
+			return jsonError(500, err.Error()), nil
+		}
+		return jsonOK(map[string]any{
+			"account":          acct,
+			"linked":           acct != nil && acct.SessionStatus == "active",
+			"sync_in_progress": p.isSyncing(actorID),
+		}), nil
+
+	case "blago.login":
+		res, err := p.StartUserBlagoLogin(
+			ctx,
+			actorID,
+			firstString(body, "email"),
+			firstString(body, "password"),
+			firstString(body, "coopname"),
+			firstString(body, "env"),
+		)
+		if err != nil {
+			return jsonError(400, err.Error()), nil
+		}
+		return jsonOK(res), nil
+
+	case "blago.login2fa":
+		res, err := p.SubmitUserBlago2FA(
+			ctx,
+			actorID,
+			firstString(body, "challenge_id"),
+			firstString(body, "code"),
+		)
+		if err != nil {
+			return jsonError(400, err.Error()), nil
+		}
+		return jsonOK(res), nil
+
+	case "blago.logout":
+		if err := p.LogoutUser(ctx, actorID); err != nil {
+			return jsonError(500, err.Error()), nil
+		}
+		return jsonOK(map[string]any{"status": "ok"}), nil
+
+	case "blago.sync":
+		acct, err := p.store.GetUserAccount(ctx, actorID)
+		if err != nil || acct == nil || acct.SessionStatus != "active" {
+			return jsonError(401, "сначала войдите в Благорост"), nil
+		}
+		started := p.TriggerUserSyncAsync(actorID)
+		return jsonOK(map[string]any{
+			"status":           "syncing",
+			"started":          started,
+			"sync_in_progress": true,
+		}), nil
+
+	case "blago.catalog":
+		return p.handleCatalogAction(ctx, workspaceID)
+
+	case "blago.projects":
+		acct, err := p.store.GetUserAccount(ctx, actorID)
+		if err != nil {
+			return jsonError(500, err.Error()), nil
+		}
+		if acct == nil || acct.SessionStatus != "active" {
+			return jsonOK(map[string]any{"projects": []Project{}, "linked": false}), nil
+		}
+		all, err := p.store.ListProjects(ctx, true)
+		if err != nil {
+			return jsonError(500, err.Error()), nil
+		}
+		filtered := p.FilterProjectsForUser(acct, all)
+		return jsonOK(map[string]any{
+			"projects":         filtered,
+			"linked":           true,
+			"sync_in_progress": p.isSyncing(actorID),
+		}), nil
+
+	case "blago.component":
+		compID := firstString(body, "component_id")
+		if _, err := p.CheckComponentAccess(ctx, actorID, compID); err != nil {
+			return jsonError(403, err.Error()), nil
+		}
+		comp, err := p.store.GetComponent(ctx, compID)
+		if err != nil || comp == nil {
+			return jsonError(404, "компонент не найден"), nil
+		}
+		proj, _ := p.store.GetProject(ctx, comp.ProjectBlagoID)
+		compArts, _ := p.store.ListArtifacts(ctx, "component", compID)
+		projArts, _ := p.store.ListArtifacts(ctx, "project", comp.ProjectBlagoID)
+		issues := p.getComponentIssues(ctx, actorID, compID)
+		timeSummary, _ := p.GetMasterTimeSummary(ctx, compID)
+
+		var rootTask *pluginsdk.Task
+		if comp.RootTaskID != "" && p.Host() != nil {
+			if t, terr := p.Host().Tasks().Get(ctx, comp.RootTaskID); terr == nil {
+				rootTask = t
+			}
+		}
+		return jsonOK(map[string]any{
+			"component":           comp,
+			"project":             proj,
+			"artifacts":           compArts,
+			"project_artifacts":   projArts,
+			"issues":              issues,
+			"root_task":           rootTask,
+			"master_time_summary": timeSummary,
+		}), nil
+
+	case "blago.component.repos":
+		compID := firstString(body, "component_id")
+		if _, err := p.CheckComponentAccess(ctx, actorID, compID); err != nil {
+			return jsonError(403, err.Error()), nil
+		}
+		repoIDs := extractStringSlice(body, "repo_ids")
+		if err := p.store.UpdateComponentRepos(ctx, compID, repoIDs); err != nil {
+			return jsonError(500, err.Error()), nil
+		}
+		return jsonOK(map[string]any{"status": "ok", "repo_ids": repoIDs}), nil
+
+	case "blago.component.open_task":
+		var openReq OpenComponentTaskRequest
+		_ = json.Unmarshal(req.Body, &openReq)
+		res, err := p.OpenOrCreateComponentTask(ctx, actorID, workspaceID, openReq)
+		if err != nil {
+			return jsonError(400, err.Error()), nil
+		}
+		return jsonOK(res), nil
+
+	case "blago.issue.launch":
+		var launchReq LaunchIssueSubtaskRequest
+		_ = json.Unmarshal(req.Body, &launchReq)
+		task, err := p.LaunchIssueSubtask(ctx, actorID, workspaceID, launchReq)
+		if err != nil {
+			return jsonError(400, err.Error()), nil
+		}
+		return jsonOK(map[string]any{"task": task}), nil
+
+	case "blago.issue.status":
+		issueID := firstString(body, "issue_id")
+		status := firstString(body, "status")
+		if err := p.UpdateIssueStatusInBlago(ctx, actorID, issueID, status); err != nil {
+			return jsonError(400, err.Error()), nil
+		}
+		return jsonOK(map[string]any{"status": "ok"}), nil
+
+	case "blago.artifact.get":
+		artID := firstString(body, "artifact_id")
+		art, err := p.store.GetArtifact(ctx, artID)
+		if err != nil || art == nil {
+			return jsonError(404, "артефакт не найден"), nil
+		}
+		if art.Scope == "project" {
+			if _, err := p.CheckProjectAccess(ctx, actorID, art.ScopeID); err != nil {
+				return jsonError(403, err.Error()), nil
+			}
+		} else {
+			if _, err := p.CheckComponentAccess(ctx, actorID, art.ScopeID); err != nil {
+				return jsonError(403, err.Error()), nil
+			}
+		}
+		return jsonOK(art), nil
+
+	case "blago.artifact.save":
+		var saveReq SaveArtifactRequest
+		_ = json.Unmarshal(req.Body, &saveReq)
+		art, err := p.SaveArtifact(ctx, actorID, saveReq)
+		if err != nil {
+			return jsonError(400, err.Error()), nil
+		}
+		return jsonOK(art), nil
+
+	case "blago.artifact.publish":
+		artID := firstString(body, "artifact_id")
+		art, err := p.PublishArtifact(ctx, actorID, artID)
+		if err != nil {
+			return jsonError(400, err.Error()), nil
+		}
+		return jsonOK(art), nil
+
+	case "blago.context.chat":
+		projID := firstString(body, "project_id")
+		days := extractInt(body, "days", 14)
+		query := firstString(body, "query")
+		files, err := p.QueryProjectChat(ctx, actorID, projID, days, query)
+		if err != nil {
+			return jsonError(400, err.Error()), nil
+		}
+		return jsonOK(map[string]any{"files": files}), nil
+
+	case "blago.context.meetings":
+		projID := firstString(body, "project_id")
+		meetingName := firstString(body, "meeting_name")
+		items, err := p.ListProjectMeetings(ctx, actorID, projID, meetingName)
+		if err != nil {
+			return jsonError(400, err.Error()), nil
+		}
+		return jsonOK(map[string]any{"meetings": items}), nil
+
+	case "blago.time.active":
+		res, err := p.GetGlobalActiveTimer(ctx, actorID)
+		if err != nil {
+			return jsonError(500, err.Error()), nil
+		}
+		return jsonOK(res), nil
+
+	case "blago.time.get":
+		compID := firstString(body, "component_id")
+		res, err := p.GetMasterTimeSummary(ctx, compID)
+		if err != nil {
+			return jsonError(400, err.Error()), nil
+		}
+		return jsonOK(res), nil
+
+	case "blago.time.start":
+		compID := firstString(body, "component_id")
+		res, err := p.StartMasterTimer(ctx, actorID, compID)
+		if err != nil {
+			return jsonError(400, err.Error()), nil
+		}
+		return jsonOK(res), nil
+
+	case "blago.time.stop":
+		compID := firstString(body, "component_id")
+		note := firstString(body, "note")
+		res, err := p.StopMasterTimer(ctx, actorID, compID, note)
+		if err != nil {
+			return jsonError(400, err.Error()), nil
+		}
+		return jsonOK(res), nil
+
+	case "blago.time.manual":
+		compID := firstString(body, "component_id")
+		minutes := extractInt(body, "minutes", 0)
+		note := firstString(body, "note")
+		res, err := p.LogManualMasterTime(ctx, actorID, compID, minutes, note)
+		if err != nil {
+			return jsonError(400, err.Error()), nil
+		}
+		return jsonOK(res), nil
+
+	default:
+		return jsonError(404, "unknown action: "+req.ActionKey), nil
+	}
+}
+
+func (p *BlagoPlugin) handleCatalogAction(ctx context.Context, workspaceID string) (*pluginsdk.PluginActionResponse, error) {
+	host := p.Host()
+	if host == nil {
+		return jsonError(500, "plugin host not connected"), nil
+	}
+	wfs, _, _ := host.Workflows().List(ctx, workspaceID, pluginsdk.Page{Limit: 100})
+	repos, _, _ := host.Repositories().List(ctx, workspaceID, pluginsdk.Page{Limit: 100})
+	profiles, _, _ := host.AgentProfiles().List(ctx, pluginsdk.Page{Limit: 100})
+	return jsonOK(map[string]any{
+		"workflows":      wfs,
+		"repositories":   repos,
+		"agent_profiles": profiles,
+	}), nil
+}
+
+func (p *BlagoPlugin) InvokeAgentTool(ctx context.Context, req *pluginsdk.AgentToolRequest) (*pluginsdk.AgentToolResult, error) {
+	args := req.Arguments
+	if args == nil {
+		args = map[string]any{}
+	}
+	// Resolve active Blagorost user (for single-operator workspace, pick first active account)
+	userID := "default-user"
+	if accts, err := p.store.ListActiveUserAccounts(ctx); err == nil && len(accts) > 0 {
+		userID = accts[0].UserID
+	}
+
+	switch req.Name {
+	case "list_projects":
+		includeComps := true
+		if v, ok := args["include_components"].(bool); ok {
+			includeComps = v
+		}
+		projs, err := p.store.ListProjects(ctx, includeComps)
+		if err != nil {
+			return toolError(err.Error()), nil
+		}
+		return toolJSON(map[string]any{"projects": projs}), nil
+
+	case "get_component":
+		compID := firstString(args, "component_id")
+		comp, err := p.store.GetComponent(ctx, compID)
+		if err != nil || comp == nil {
+			return toolError(fmt.Sprintf("component %s not found", compID)), nil
+		}
+		arts, _ := p.store.ListArtifacts(ctx, "component", compID)
+		issues := p.getComponentIssues(ctx, userID, compID)
+		return toolJSON(map[string]any{
+			"component": comp,
+			"artifacts": arts,
+			"issues":    issues,
+		}), nil
+
+	case "search_artifacts":
+		query := strings.ToLower(firstString(args, "query"))
+		projID := firstString(args, "project_id")
+		compID := firstString(args, "component_id")
+		var arts []Artifact
+		if compID != "" {
+			arts, _ = p.store.ListArtifacts(ctx, "component", compID)
+		} else if projID != "" {
+			arts, _ = p.store.ListArtifacts(ctx, "project", projID)
+		} else {
+			arts, _ = p.store.ListArtifacts(ctx, "", "")
+		}
+		matches := make([]map[string]any, 0)
+		for _, a := range arts {
+			if query == "" || strings.Contains(strings.ToLower(a.Title), query) || strings.Contains(strings.ToLower(a.Content), query) {
+				matches = append(matches, map[string]any{
+					"id":             a.ID,
+					"scope":          a.Scope,
+					"scope_id":       a.ScopeID,
+					"kind":           a.Kind,
+					"title":          a.Title,
+					"publish_status": a.PublishStatus,
+				})
+			}
+		}
+		return toolJSON(map[string]any{"artifacts": matches}), nil
+
+	case "read_artifact":
+		artID := firstString(args, "artifact_id")
+		art, err := p.store.GetArtifact(ctx, artID)
+		if err != nil || art == nil {
+			return toolError(fmt.Sprintf("artifact %s not found", artID)), nil
+		}
+		return toolJSON(art), nil
+
+	case "save_artifact":
+		art, err := p.SaveArtifact(ctx, userID, SaveArtifactRequest{
+			Scope:       firstString(args, "scope"),
+			TargetID:    firstString(args, "target_id"),
+			Title:       firstString(args, "title"),
+			Content:     firstString(args, "content"),
+			Filename:    firstString(args, "filename"),
+			Kind:        firstString(args, "kind"),
+			PublishMode: firstString(args, "publish_mode"),
+		})
+		if err != nil {
+			return toolError(err.Error()), nil
+		}
+		return toolJSON(art), nil
+
+	case "query_project_chat":
+		projID := firstString(args, "project_id")
+		days := extractInt(args, "days", 14)
+		query := firstString(args, "query")
+		files, err := p.QueryProjectChat(ctx, userID, projID, days, query)
+		if err != nil {
+			return toolError(err.Error()), nil
+		}
+		return toolJSON(map[string]any{"files": files}), nil
+
+	case "list_project_meetings":
+		projID := firstString(args, "project_id")
+		name := firstString(args, "meeting_name")
+		items, err := p.ListProjectMeetings(ctx, userID, projID, name)
+		if err != nil {
+			return toolError(err.Error()), nil
+		}
+		return toolJSON(map[string]any{"meetings": items}), nil
+
+	case "create_issue":
+		compID := firstString(args, "component_id")
+		title := firstString(args, "title")
+		desc := firstString(args, "description")
+		createSub, _ := args["create_subtask"].(bool)
+		issueID, sub, err := p.CreateIssueInBlago(ctx, userID, req.Context.WorkspaceID, compID, title, desc, createSub)
+		if err != nil {
+			return toolError(err.Error()), nil
+		}
+		return toolJSON(map[string]any{
+			"issue_id":   issueID,
+			"subtask_id": taskIDOrEmpty(sub),
+		}), nil
+
+	case "sync_subtasks":
+		compID := firstString(args, "component_id")
+		comp, err := p.store.GetComponent(ctx, compID)
+		if err != nil || comp == nil {
+			return toolError(fmt.Sprintf("component %s not found", compID)), nil
+		}
+		if comp.RootTaskID == "" {
+			return toolError("component has no linked BLAGODEV root task yet"), nil
+		}
+		n, err := p.syncComponentSubtasksLocked(ctx, userID, req.Context.WorkspaceID, comp, comp.RootTaskID, "")
+		if err != nil {
+			return toolError(err.Error()), nil
+		}
+		return toolJSON(map[string]any{"subtasks_created": n, "root_task_id": comp.RootTaskID}), nil
+
+	default:
+		return toolError("unknown tool: " + req.Name), nil
+	}
+}
+
+func taskIDOrEmpty(t *pluginsdk.Task) string {
+	if t == nil {
+		return ""
+	}
+	return t.ID
+}
+
+func jsonOK(v any) *pluginsdk.PluginActionResponse {
+	b, _ := json.Marshal(v)
+	return &pluginsdk.PluginActionResponse{
+		Status:  200,
+		Headers: map[string]string{"Content-Type": "application/json"},
+		Body:    b,
+	}
+}
+
+func jsonError(status int, msg string) *pluginsdk.PluginActionResponse {
+	b, _ := json.Marshal(map[string]any{"error": msg})
+	return &pluginsdk.PluginActionResponse{
+		Status:  status,
+		Headers: map[string]string{"Content-Type": "application/json"},
+		Body:    b,
+	}
+}
+
+func toolJSON(v any) *pluginsdk.AgentToolResult {
+	b, _ := json.MarshalIndent(v, "", "  ")
+	var structured map[string]any
+	_ = json.Unmarshal(b, &structured)
+	return &pluginsdk.AgentToolResult{
+		Text:              string(b),
+		StructuredContent: structured,
+	}
+}
+
+func toolError(msg string) *pluginsdk.AgentToolResult {
+	return &pluginsdk.AgentToolResult{
+		Text:    msg,
+		IsError: true,
+	}
+}
+
+func extractStringSlice(m map[string]any, key string) []string {
+	raw, ok := m[key]
+	if !ok || raw == nil {
+		return nil
+	}
+	arr, ok := raw.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, item := range arr {
+		if s := strings.TrimSpace(fmt.Sprint(item)); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func extractInt(m map[string]any, key string, fallback int) int {
+	raw, ok := m[key]
+	if !ok || raw == nil {
+		return fallback
+	}
+	switch v := raw.(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	default:
+		return fallback
+	}
+}

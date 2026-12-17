@@ -1,0 +1,1298 @@
+// kandev-plugin-blago UI bundle (no-build ES module).
+// All components are built inside initialize() closing over `host`.
+(function () {
+  const PLUGIN_ID = "kandev-plugin-blago";
+  const STYLE_ID = "kandev-plugin-blago-styles";
+
+  const STYLES = `
+.kpb-root {
+  display: flex;
+  height: 100%;
+  width: 100%;
+  min-height: 0;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 0.875rem;
+}
+.kpb-sidebar {
+  width: 300px;
+  min-width: 260px;
+  max-width: 340px;
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  overflow: hidden;
+}
+.kpb-sidebar-head {
+  padding: 0.75rem;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.kpb-tree {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0.5rem;
+}
+.kpb-proj-group {
+  margin-bottom: 0.5rem;
+}
+.kpb-proj-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.375rem 0.5rem;
+  font-weight: 600;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  border-radius: 0.375rem;
+}
+.kpb-proj-title:hover {
+  background: var(--muted);
+  color: var(--foreground);
+}
+.kpb-comp-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0.625rem;
+  margin-left: 0.5rem;
+  border-radius: 0.375rem;
+  cursor: pointer;
+  color: var(--foreground);
+  font-size: 0.8125rem;
+}
+.kpb-comp-item:hover {
+  background: var(--muted);
+}
+.kpb-comp-item.active {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-weight: 500;
+}
+.kpb-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.kpb-topbar {
+  padding: 0.75rem 1.25rem;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  background: var(--card);
+}
+.kpb-tabs {
+  display: flex;
+  gap: 0.25rem;
+  padding: 0 1.25rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+}
+.kpb-tab {
+  padding: 0.625rem 0.875rem;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+.kpb-tab:hover {
+  color: var(--foreground);
+}
+.kpb-tab.active {
+  color: var(--foreground);
+  border-bottom-color: var(--primary);
+}
+.kpb-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 1.25rem;
+}
+.kpb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.375rem 0.75rem;
+  border-radius: 0.375rem;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.kpb-btn:hover:not(:disabled) {
+  background: var(--muted);
+}
+.kpb-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.kpb-btn-primary {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  border-color: var(--primary);
+}
+.kpb-btn-primary:hover:not(:disabled) {
+  opacity: 0.9;
+  background: var(--primary);
+}
+.kpb-btn-sm {
+  padding: 0.25rem 0.5rem;
+  font-size: 0.75rem;
+}
+.kpb-input, .kpb-select, .kpb-textarea {
+  width: 100%;
+  padding: 0.4rem 0.625rem;
+  border-radius: 0.375rem;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 0.8125rem;
+  outline: none;
+  box-sizing: border-box;
+}
+.kpb-input:focus, .kpb-select:focus, .kpb-textarea:focus {
+  border-color: var(--primary);
+}
+.kpb-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.125rem 0.45rem;
+  border-radius: 9999px;
+  font-size: 0.7rem;
+  font-weight: 500;
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+.kpb-badge-ok {
+  background: rgba(16, 185, 129, 0.16);
+  color: #10b981;
+}
+.kpb-badge-warn {
+  background: rgba(245, 158, 11, 0.16);
+  color: #f59e0b;
+}
+.kpb-card {
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--card);
+  padding: 1rem;
+}
+.kpb-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+}
+.kpb-table th, .kpb-table td {
+  text-align: left;
+  padding: 0.55rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+.kpb-table th {
+  color: var(--muted-foreground);
+  font-weight: 500;
+  font-size: 0.75rem;
+}
+.kpb-split {
+  display: grid;
+  grid-template-columns: 280px 1fr;
+  gap: 1rem;
+  min-height: 420px;
+}
+.kpb-md {
+  line-height: 1.6;
+  white-space: normal;
+  word-break: break-word;
+}
+.kpb-md h1, .kpb-md h2, .kpb-md h3 {
+  margin: 0.9rem 0 0.4rem;
+  font-weight: 600;
+}
+.kpb-md h1 { font-size: 1.25rem; }
+.kpb-md h2 { font-size: 1.05rem; }
+.kpb-md h3 { font-size: 0.95rem; }
+.kpb-md p { margin: 0.45rem 0; }
+.kpb-md ul { margin: 0.4rem 0; padding-left: 1.25rem; }
+.kpb-md pre {
+  background: var(--muted);
+  padding: 0.75rem;
+  border-radius: 0.375rem;
+  overflow-x: auto;
+  font-size: 0.78rem;
+}
+.kpb-md code {
+  background: var(--muted);
+  padding: 0.1rem 0.3rem;
+  border-radius: 0.25rem;
+  font-size: 0.8em;
+}
+.kpb-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 9999;
+  padding: 1rem;
+}
+.kpb-modal {
+  width: 100%;
+  max-width: 520px;
+  max-height: 85vh;
+  overflow-y: auto;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 0.625rem;
+  padding: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+.kpb-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.kpb-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: 9999px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.kpb-chip:hover {
+  background: var(--muted);
+}
+.kpb-chip-timer {
+  border-color: rgba(16, 185, 129, 0.5);
+  background: rgba(16, 185, 129, 0.12);
+  color: #10b981;
+}
+`;
+
+  function escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+  }
+
+  function stripFrontmatter(md) {
+    const text = String(md || "");
+    const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+    if (!m) return { frontmatter: "", body: text };
+    return { frontmatter: m[1].trim(), body: m[2].trim() };
+  }
+
+  function renderSimpleMarkdown(md) {
+    const lines = String(md || "").split(/\r?\n/);
+    let html = "";
+    let inCode = false;
+    let inList = false;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (line.trim().startsWith("```")) {
+        if (inList) { html += "</ul>"; inList = false; }
+        if (!inCode) { html += "<pre><code>"; inCode = true; }
+        else { html += "</code></pre>"; inCode = false; }
+        continue;
+      }
+      if (inCode) {
+        html += escapeHtml(line) + "\n";
+        continue;
+      }
+      const trimmed = line.trim();
+      if (!trimmed) {
+        if (inList) { html += "</ul>"; inList = false; }
+        continue;
+      }
+      if (trimmed.startsWith("### ")) {
+        if (inList) { html += "</ul>"; inList = false; }
+        html += "<h3>" + inlineMd(trimmed.slice(4)) + "</h3>";
+      } else if (trimmed.startsWith("## ")) {
+        if (inList) { html += "</ul>"; inList = false; }
+        html += "<h2>" + inlineMd(trimmed.slice(3)) + "</h2>";
+      } else if (trimmed.startsWith("# ")) {
+        if (inList) { html += "</ul>"; inList = false; }
+        html += "<h1>" + inlineMd(trimmed.slice(2)) + "</h1>";
+      } else if (/^[-*]\s+/.test(trimmed)) {
+        if (!inList) { html += "<ul>"; inList = true; }
+        html += "<li>" + inlineMd(trimmed.replace(/^[-*]\s+/, "")) + "</li>";
+      } else {
+        if (inList) { html += "</ul>"; inList = false; }
+        html += "<p>" + inlineMd(trimmed) + "</p>";
+      }
+    }
+    if (inList) html += "</ul>";
+    if (inCode) html += "</code></pre>";
+    return html;
+  }
+
+  function inlineMd(text) {
+    return escapeHtml(text)
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/\*([^*]+)\*/g, "<em>$1</em>");
+  }
+
+  function elapsedMinutes(startedAt) {
+    if (!startedAt) return 0;
+    const ms = Date.now() - new Date(startedAt).getTime();
+    return Math.max(1, Math.floor(ms / 60000));
+  }
+
+  window.registerKandevPlugin(PLUGIN_ID, {
+    initialize(registry, host) {
+      if (!document.getElementById(STYLE_ID)) {
+        const styleEl = document.createElement("style");
+        styleEl.id = STYLE_ID;
+        styleEl.textContent = STYLES;
+        document.head.appendChild(styleEl);
+      }
+
+      const React = host.React;
+      const h = React.createElement;
+      const { useState, useEffect, useCallback, useMemo } = React;
+
+      function getWsId() {
+        return host.context.getActiveWorkspaceId() || host.context.getWorkspaceIds()[0] || "";
+      }
+
+      async function callAction(key, body) {
+        const wsId = getWsId();
+        return host.api.invokeAction(key, {
+          workspaceId: wsId,
+          body: body || {},
+        });
+      }
+
+      function TopBarWidget() {
+        const [me, setMe] = useState(null);
+        const [activeTimer, setActiveTimer] = useState(null);
+        const [, setTick] = useState(0);
+
+        const refresh = useCallback(async () => {
+          try {
+            const [m, t] = await Promise.all([
+              callAction("blago.me"),
+              callAction("blago.time.active"),
+            ]);
+            setMe(m);
+            setActiveTimer(t);
+          } catch (_) {
+            // ignore transient poll errors
+          }
+        }, []);
+
+        useEffect(() => {
+          refresh();
+          const id = setInterval(refresh, 15000);
+          const tId = setInterval(() => setTick((x) => x + 1), 30000);
+          return () => { clearInterval(id); clearInterval(tId); };
+        }, [refresh]);
+
+        const stopActive = async (e) => {
+          e.stopPropagation();
+          if (!activeTimer || !activeTimer.active_log) return;
+          try {
+            await callAction("blago.time.stop", {
+              component_id: activeTimer.active_log.component_blago_id,
+              note: "Остановлен из верхней панели",
+            });
+            host.toast.success("Время Мастера зафиксировано");
+            refresh();
+          } catch (err) {
+            host.toast.error(err.message || "Не удалось остановить таймер");
+          }
+        };
+
+        return h(
+          "div",
+          { className: "kpb-row", style: { gap: "0.35rem" } },
+          activeTimer && activeTimer.active_log
+            ? h(
+                "button",
+                {
+                  type: "button",
+                  className: "kpb-chip kpb-chip-timer",
+                  title: "Активный таймер Мастера. Нажмите, чтобы остановить.",
+                  onClick: stopActive,
+                },
+                `⏱ ${elapsedMinutes(activeTimer.active_log.started_at)} мин · ${activeTimer.component_title || "#" + activeTimer.active_log.component_blago_id} · Стоп`
+              )
+            : null,
+          h(
+            "button",
+            {
+              type: "button",
+              className: "kpb-chip",
+              onClick: () => host.navigate("/blago"),
+              title: "Открыть Благорост",
+            },
+            me && me.linked
+              ? me.sync_in_progress
+                ? `⟳ @${me.account.blago_username}`
+                : `Благорост · @${me.account.blago_username}`
+              : "Войти в Благорост"
+          )
+        );
+      }
+
+      function BlagoPage() {
+        const [me, setMe] = useState(null);
+        const [loading, setLoading] = useState(true);
+        const [projects, setProjects] = useState([]);
+        const [catalog, setCatalog] = useState({ workflows: [], repositories: [], agent_profiles: [] });
+        const [search, setSearch] = useState("");
+        const [sidebarOpen, setSidebarOpen] = useState(true);
+        const [selectedCompId, setSelectedCompId] = useState("");
+        const [compData, setCompData] = useState(null);
+        const [compLoading, setCompLoading] = useState(false);
+        const [tab, setTab] = useState("issues"); // issues | artifacts | context
+
+        // Login form
+        const [email, setEmail] = useState("");
+        const [password, setPassword] = useState("");
+        const [coopname, setCoopname] = useState("voskhod");
+        const [env, setEnv] = useState("production");
+        const [challengeId, setChallengeId] = useState("");
+        const [twoFACode, setTwoFACode] = useState("");
+        const [loginBusy, setLoginBusy] = useState(false);
+        const [loginErr, setLoginErr] = useState("");
+
+        // Open component task modal
+        const [openModal, setOpenModal] = useState(false);
+        const [wfId, setWfId] = useState("");
+        const [selRepos, setSelRepos] = useState([]);
+        const [agentProfId, setAgentProfId] = useState("");
+        const [syncSubs, setSyncSubs] = useState(true);
+        const [startAgent, setStartAgent] = useState(false);
+        const [openBusy, setOpenBusy] = useState(false);
+
+        // Manual time modal
+        const [timeModal, setTimeModal] = useState(false);
+        const [manualMins, setManualMins] = useState("30");
+        const [manualNote, setManualNote] = useState("");
+
+        // Artifacts state
+        const [selArtifactId, setSelArtifactId] = useState("");
+        const [newArtModal, setNewArtModal] = useState(false);
+        const [artTitle, setArtTitle] = useState("");
+        const [artKind, setArtKind] = useState("prd");
+        const [artContent, setArtContent] = useState("");
+
+        // Context state
+        const [ctxMode, setCtxMode] = useState("chat"); // chat | meetings
+        const [chatFiles, setChatFiles] = useState([]);
+        const [meetings, setMeetings] = useState([]);
+        const [selMeeting, setSelMeeting] = useState(null);
+        const [ctxQuery, setCtxQuery] = useState("");
+
+        const loadAll = useCallback(async () => {
+          try {
+            const [m, p, c] = await Promise.all([
+              callAction("blago.me"),
+              callAction("blago.projects"),
+              callAction("blago.catalog"),
+            ]);
+            setMe(m);
+            setProjects(p.projects || []);
+            setCatalog(c || { workflows: [], repositories: [], agent_profiles: [] });
+          } catch (err) {
+            host.toast.error(err.message || "Ошибка загрузки Благороста");
+          } finally {
+            setLoading(false);
+          }
+        }, []);
+
+        useEffect(() => {
+          loadAll();
+        }, [loadAll]);
+
+        // Poll while sync is in progress
+        useEffect(() => {
+          if (!me || !me.sync_in_progress) return;
+          const id = setInterval(async () => {
+            try {
+              const m = await callAction("blago.me");
+              setMe(m);
+              if (!m.sync_in_progress) {
+                const p = await callAction("blago.projects");
+                setProjects(p.projects || []);
+              }
+            } catch (_) {}
+          }, 3000);
+          return () => clearInterval(id);
+        }, [me && me.sync_in_progress]);
+
+        const loadComponent = useCallback(async (compId) => {
+          if (!compId) return;
+          setCompLoading(true);
+          try {
+            const d = await callAction("blago.component", { component_id: compId });
+            setCompData(d);
+            setSelRepos((d.component && d.component.repo_ids) || []);
+            const allArts = [...(d.artifacts || []), ...(d.project_artifacts || [])];
+            if (allArts.length > 0 && !selArtifactId) {
+              setSelArtifactId(allArts[0].id);
+            }
+          } catch (err) {
+            host.toast.error(err.message || "Не удалось загрузить компонент");
+          } finally {
+            setCompLoading(false);
+          }
+        }, [selArtifactId]);
+
+        useEffect(() => {
+          if (selectedCompId) {
+            setSelArtifactId("");
+            setSelMeeting(null);
+            loadComponent(selectedCompId);
+          }
+        }, [selectedCompId]);
+
+        useEffect(() => {
+          if (tab !== "context" || !compData || !compData.component) return;
+          const pid = compData.component.project_blago_id;
+          if (ctxMode === "chat") {
+            callAction("blago.context.chat", { project_id: pid, days: 30, query: ctxQuery })
+              .then((res) => setChatFiles(res.files || []))
+              .catch(() => {});
+          } else {
+            callAction("blago.context.meetings", { project_id: pid })
+              .then((res) => setMeetings(res.meetings || []))
+              .catch(() => {});
+          }
+        }, [tab, ctxMode, ctxQuery, compData && compData.component && compData.component.project_blago_id]);
+
+        const filteredProjects = useMemo(() => {
+          const q = search.trim().toLowerCase();
+          if (!q) return projects;
+          return projects
+            .map((p) => {
+              const pMatch = (p.title || "").toLowerCase().includes(q) || String(p.blago_id).includes(q);
+              const comps = (p.components || []).filter(
+                (c) => pMatch || (c.title || "").toLowerCase().includes(q) || String(c.blago_id).includes(q)
+              );
+              if (comps.length === 0 && !pMatch) return null;
+              return Object.assign({}, p, { components: comps });
+            })
+            .filter(Boolean);
+        }, [projects, search]);
+
+        const handleLogin = async (e) => {
+          e.preventDefault();
+          setLoginBusy(true);
+          setLoginErr("");
+          try {
+            const res = challengeId
+              ? await callAction("blago.login2fa", { challenge_id: challengeId, code: twoFACode })
+              : await callAction("blago.login", { email, password, coopname, env });
+            if (res.status === "2fa_required") {
+              setChallengeId(res.challenge_id);
+              host.toast.info(res.prompt || "Введите код 2FA");
+            } else {
+              setChallengeId("");
+              setTwoFACode("");
+              setPassword("");
+              host.toast.success("Вход выполнен. Синхронизация запущена в фоне.");
+              await loadAll();
+            }
+          } catch (err) {
+            setLoginErr(err.message || "Ошибка входа");
+          } finally {
+            setLoginBusy(false);
+          }
+        };
+
+        const handleLogout = async () => {
+          try {
+            await callAction("blago.logout");
+            setSelectedCompId("");
+            setCompData(null);
+            await loadAll();
+          } catch (err) {
+            host.toast.error(err.message || "Ошибка выхода");
+          }
+        };
+
+        const handleSync = async () => {
+          try {
+            await callAction("blago.sync");
+            setMe((prev) => (prev ? Object.assign({}, prev, { sync_in_progress: true }) : prev));
+            host.toast.info("Синхронизация с Благоростом запущена в фоне");
+          } catch (err) {
+            host.toast.error(err.message || "Ошибка синхронизации");
+          }
+        };
+
+        const openWorkModal = () => {
+          if (!compData || !compData.component) return;
+          const wfs = catalog.workflows || [];
+          const fullWf = wfs.find((w) => (w.Name || w.name || "").toLowerCase().includes("полный релиз")) || wfs[0];
+          setWfId(fullWf ? (fullWf.ID || fullWf.id) : "");
+          setSelRepos(compData.component.repo_ids || []);
+          setOpenModal(true);
+        };
+
+        const submitOpenTask = async () => {
+          if (!compData || !compData.component) return;
+          if (selRepos.length === 0) {
+            host.toast.error("Выберите хотя бы один репозиторий");
+            return;
+          }
+          setOpenBusy(true);
+          try {
+            const res = await callAction("blago.component.open_task", {
+              component_id: compData.component.blago_id,
+              workflow_id: wfId,
+              agent_profile_id: agentProfId,
+              repo_ids: selRepos,
+              sync_subtasks: syncSubs,
+              start_agent: startAgent,
+            });
+            setOpenModal(false);
+            const taskId = res.task && (res.task.ID || res.task.id);
+            host.toast.success(
+              res.created
+                ? `Задача создана${res.subtasks_created ? ` (+${res.subtasks_created} подзадач)` : ""}`
+                : "Открываем задачу компонента"
+            );
+            if (taskId) {
+              host.navigate(`/tasks/${taskId}`);
+            } else {
+              loadComponent(compData.component.blago_id);
+            }
+          } catch (err) {
+            host.toast.error(err.message || "Не удалось создать задачу");
+          } finally {
+            setOpenBusy(false);
+          }
+        };
+
+        const handleLaunchIssue = async (issueId) => {
+          try {
+            const res = await callAction("blago.issue.launch", {
+              issue_id: issueId,
+              start_agent: false,
+            });
+            const taskId = res.task && (res.task.ID || res.task.id);
+            if (taskId) {
+              host.navigate(`/tasks/${taskId}`);
+            } else {
+              loadComponent(selectedCompId);
+            }
+          } catch (err) {
+            host.toast.error(err.message || "Не удалось открыть подзадачу");
+          }
+        };
+
+        const handleIssueStatus = async (issueId, status) => {
+          try {
+            await callAction("blago.issue.status", { issue_id: issueId, status });
+            host.toast.success(`Статус ${issueId} обновлён на ${status}`);
+            loadComponent(selectedCompId);
+          } catch (err) {
+            host.toast.error(err.message || "Ошибка обновления статуса");
+          }
+        };
+
+        const handleTimerStart = async () => {
+          try {
+            const summary = await callAction("blago.time.start", { component_id: selectedCompId });
+            setCompData((prev) => (prev ? Object.assign({}, prev, { master_time_summary: summary }) : prev));
+            host.toast.success("Таймер Мастера запущен");
+          } catch (err) {
+            host.toast.error(err.message || "Ошибка запуска таймера");
+          }
+        };
+
+        const handleTimerStop = async () => {
+          const note = window.prompt("Краткая заметка (необязательно):", "") || "";
+          try {
+            const summary = await callAction("blago.time.stop", { component_id: selectedCompId, note });
+            setCompData((prev) => (prev ? Object.assign({}, prev, { master_time_summary: summary }) : prev));
+            host.toast.success("Время Мастера зафиксировано");
+          } catch (err) {
+            host.toast.error(err.message || "Ошибка остановки таймера");
+          }
+        };
+
+        const handleManualTime = async (e) => {
+          e.preventDefault();
+          const mins = parseInt(manualMins, 10);
+          if (!mins || mins <= 0) {
+            host.toast.error("Укажите количество минут");
+            return;
+          }
+          try {
+            const summary = await callAction("blago.time.manual", {
+              component_id: selectedCompId,
+              minutes: mins,
+              note: manualNote,
+            });
+            setCompData((prev) => (prev ? Object.assign({}, prev, { master_time_summary: summary }) : prev));
+            setTimeModal(false);
+            setManualNote("");
+            host.toast.success(`Добавлено ${mins} мин`);
+          } catch (err) {
+            host.toast.error(err.message || "Ошибка записи времени");
+          }
+        };
+
+        const handleSaveArtifact = async (e) => {
+          e.preventDefault();
+          if (!artTitle.trim() || !artContent.trim()) return;
+          try {
+            const art = await callAction("blago.artifact.save", {
+              scope: "component",
+              target_id: selectedCompId,
+              title: artTitle.trim(),
+              kind: artKind,
+              content: artContent,
+              publish_mode: "manual",
+            });
+            setNewArtModal(false);
+            setArtTitle("");
+            setArtContent("");
+            setSelArtifactId(art.id);
+            host.toast.success("Артефакт сохранён");
+            loadComponent(selectedCompId);
+          } catch (err) {
+            host.toast.error(err.message || "Ошибка сохранения артефакта");
+          }
+        };
+
+        const handlePublishArtifact = async (artifactId) => {
+          try {
+            await callAction("blago.artifact.publish", { artifact_id: artifactId });
+            host.toast.success("Артефакт опубликован в Благорост");
+            loadComponent(selectedCompId);
+          } catch (err) {
+            host.toast.error(err.message || "Ошибка публикации");
+          }
+        };
+
+        if (loading) {
+          return h("div", { className: "kpb-root", style: { alignItems: "center", justifyContent: "center" } }, "Загрузка Благороста...");
+        }
+
+        if (!me || !me.linked) {
+          return h(
+            "div",
+            { className: "kpb-root", style: { alignItems: "center", justifyContent: "center", padding: "2rem" } },
+            h(
+              "form",
+              { className: "kpb-card", style: { width: "100%", maxWidth: "420px", display: "flex", flexDirection: "column", gap: "0.75rem" }, onSubmit: handleLogin },
+              h("h2", { style: { margin: 0, fontSize: "1.1rem" } }, "Вход в Благорост"),
+              h("p", { style: { margin: 0, color: "var(--muted-foreground)", fontSize: "0.8125rem" } }, "Изолированная сессия пользователя. Список проектов и права синхронизации определяются вашим аккаунтом."),
+              !challengeId
+                ? h(
+                    React.Fragment,
+                    null,
+                    h("input", { className: "kpb-input", type: "email", placeholder: "Email", value: email, onChange: (e) => setEmail(e.target.value), required: true }),
+                    h("input", { className: "kpb-input", type: "password", placeholder: "Пароль", value: password, onChange: (e) => setPassword(e.target.value), required: true }),
+                    h(
+                      "div",
+                      { className: "kpb-row" },
+                      h("input", { className: "kpb-input", style: { flex: 1 }, placeholder: "Кооператив", value: coopname, onChange: (e) => setCoopname(e.target.value) }),
+                      h(
+                        "select",
+                        { className: "kpb-select", style: { width: "130px" }, value: env, onChange: (e) => setEnv(e.target.value) },
+                        h("option", { value: "production" }, "production"),
+                        h("option", { value: "development" }, "development")
+                      )
+                    )
+                  )
+                : h("input", { className: "kpb-input", placeholder: "Код 2FA", value: twoFACode, onChange: (e) => setTwoFACode(e.target.value), required: true, autoFocus: true }),
+              loginErr ? h("div", { style: { color: "#ef4444", fontSize: "0.8rem" } }, loginErr) : null,
+              h(
+                "button",
+                { type: "submit", className: "kpb-btn kpb-btn-primary", disabled: loginBusy },
+                loginBusy ? "Вход..." : challengeId ? "Подтвердить 2FA" : "Войти"
+              )
+            )
+          );
+        }
+
+        const comp = compData && compData.component;
+        const proj = compData && compData.project;
+        const rootTask = compData && compData.root_task;
+        const issues = (compData && compData.issues) || [];
+        const allArtifacts = compData ? [...(compData.artifacts || []), ...(compData.project_artifacts || [])] : [];
+        const activeArt = allArtifacts.find((a) => a.id === selArtifactId) || allArtifacts[0] || null;
+        const timeSummary = compData && compData.master_time_summary;
+        const activeLog = timeSummary && timeSummary.active_log;
+
+        return h(
+          "div",
+          { className: "kpb-root" },
+          sidebarOpen
+            ? h(
+                "aside",
+                { className: "kpb-sidebar" },
+                h(
+                  "div",
+                  { className: "kpb-sidebar-head" },
+                  h(
+                    "div",
+                    { className: "kpb-row", style: { justifyContent: "space-between" } },
+                    h("strong", null, "Благорост"),
+                    h(
+                      "div",
+                      { className: "kpb-row", style: { gap: "0.25rem" } },
+                      h("button", { className: "kpb-btn kpb-btn-sm", onClick: handleSync, disabled: me.sync_in_progress, title: "Синхронизировать с Благоростом" }, me.sync_in_progress ? "⟳" : "↻"),
+                      h("button", { className: "kpb-btn kpb-btn-sm", onClick: () => setSidebarOpen(false), title: "Свернуть дерево" }, "«")
+                    )
+                  ),
+                  h("input", { className: "kpb-input", placeholder: "Поиск проекта или компонента...", value: search, onChange: (e) => setSearch(e.target.value) }),
+                  h(
+                    "div",
+                    { className: "kpb-row", style: { justifyContent: "space-between", fontSize: "0.75rem", color: "var(--muted-foreground)" } },
+                    h("span", null, `@${me.account.blago_username}`),
+                    h("button", { type: "button", className: "kpb-btn kpb-btn-sm", onClick: handleLogout }, "Выйти")
+                  )
+                ),
+                h(
+                  "div",
+                  { className: "kpb-tree" },
+                  me.sync_in_progress && projects.length === 0
+                    ? h("div", { style: { padding: "1rem", color: "var(--muted-foreground)" } }, "Идёт первичная синхронизация проектов...")
+                    : filteredProjects.map((p) =>
+                        h(
+                          "div",
+                          { key: p.blago_id, className: "kpb-proj-group" },
+                          h("div", { className: "kpb-proj-title" }, h("span", null, `#${p.blago_id} ${p.title}`), h("span", null, String((p.components || []).length))),
+                          (p.components || []).map((c) =>
+                            h(
+                              "div",
+                              {
+                                key: c.blago_id,
+                                className: "kpb-comp-item" + (selectedCompId === c.blago_id ? " active" : ""),
+                                onClick: () => setSelectedCompId(c.blago_id),
+                              },
+                              h("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, `#${c.blago_id} ${c.title}`),
+                              c.root_task_id ? h("span", { className: "kpb-badge kpb-badge-ok", title: "Связана с задачей BLAGODEV" }, "●") : null
+                            )
+                          )
+                        )
+                      )
+                )
+              )
+            : null,
+          h(
+            "main",
+            { className: "kpb-main" },
+            !comp
+              ? h(
+                  "div",
+                  { className: "kpb-body", style: { display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "0.75rem", color: "var(--muted-foreground)" } },
+                  !sidebarOpen ? h("button", { className: "kpb-btn", onClick: () => setSidebarOpen(true) }, "Показать дерево проектов") : null,
+                  h("div", null, compLoading ? "Загрузка компонента..." : "Выберите компонент слева, чтобы открыть его задачу, подзадачи, артефакты и контекст.")
+                )
+              : h(
+                  React.Fragment,
+                  null,
+                  h(
+                    "div",
+                    { className: "kpb-topbar" },
+                    h(
+                      "div",
+                      { className: "kpb-row" },
+                      !sidebarOpen ? h("button", { className: "kpb-btn kpb-btn-sm", onClick: () => setSidebarOpen(true) }, "☰ Проекты") : null,
+                      h(
+                        "div",
+                        null,
+                        h("div", { style: { fontSize: "0.75rem", color: "var(--muted-foreground)" } }, proj ? `Проект #${proj.blago_id} · ${proj.title}` : ""),
+                        h("div", { style: { fontWeight: 600, fontSize: "1rem" } }, `#${comp.blago_id} ${comp.title}`)
+                      ),
+                      h("span", { className: "kpb-badge" }, comp.status || "ACTIVE")
+                    ),
+                    h(
+                      "div",
+                      { className: "kpb-row" },
+                      // Master timer controls
+                      h("span", { className: "kpb-badge" }, `Мастер: ${(timeSummary && timeSummary.total_minutes) || 0} мин`),
+                      activeLog
+                        ? h("button", { className: "kpb-btn kpb-btn-sm", onClick: handleTimerStop }, `■ Стоп (${elapsedMinutes(activeLog.started_at)}м)`)
+                        : h("button", { className: "kpb-btn kpb-btn-sm", onClick: handleTimerStart }, "▶ Старт"),
+                      h("button", { className: "kpb-btn kpb-btn-sm", onClick: () => setTimeModal(true) }, "+ Время"),
+                      // Primary Component -> Native Task CTA
+                      rootTask
+                        ? h(
+                            "button",
+                            {
+                              className: "kpb-btn kpb-btn-primary",
+                              onClick: () => host.navigate(`/tasks/${rootTask.ID || rootTask.id}`),
+                            },
+                            `Открыть задачу компонента (${rootTask.State || rootTask.state || "open"}) →`
+                          )
+                        : h("button", { className: "kpb-btn kpb-btn-primary", onClick: openWorkModal }, "Взять в работу →")
+                    )
+                  ),
+                  h(
+                    "div",
+                    { className: "kpb-tabs" },
+                    h("button", { className: "kpb-tab" + (tab === "issues" ? " active" : ""), onClick: () => setTab("issues") }, `Задачи и подзадачи (${issues.length})`),
+                    h("button", { className: "kpb-tab" + (tab === "artifacts" ? " active" : ""), onClick: () => setTab("artifacts") }, `Артефакты (${allArtifacts.length})`),
+                    h("button", { className: "kpb-tab" + (tab === "context" ? " active" : ""), onClick: () => setTab("context") }, "Контекст (Чаты и Звонки)")
+                  ),
+                  h(
+                    "div",
+                    { className: "kpb-body" },
+                    tab === "issues"
+                      ? h(
+                          "div",
+                          { style: { display: "flex", flexDirection: "column", gap: "1rem" } },
+                          comp.description
+                            ? h("div", { className: "kpb-card kpb-md", dangerouslySetInnerHTML: { __html: renderSimpleMarkdown(comp.description) } })
+                            : null,
+                          h(
+                            "div",
+                            { className: "kpb-card", style: { padding: 0, overflow: "hidden" } },
+                            issues.length === 0
+                              ? h("div", { style: { padding: "1.5rem", color: "var(--muted-foreground)" } }, "Задач Благороста в этом компоненте пока нет.")
+                              : h(
+                                  "table",
+                                  { className: "kpb-table" },
+                                  h(
+                                    "thead",
+                                    null,
+                                    h("tr", null, h("th", null, "ID"), h("th", null, "Задача"), h("th", null, "Статус Благороста"), h("th", null, "Подзадача BLAGODEV"))
+                                  ),
+                                  h(
+                                    "tbody",
+                                    null,
+                                    issues.map((iss) =>
+                                      h(
+                                        "tr",
+                                        { key: iss.id },
+                                        h("td", { style: { fontFamily: "monospace", whiteSpace: "nowrap" } }, iss.id),
+                                        h("td", null, iss.title),
+                                        h(
+                                          "td",
+                                          null,
+                                          h(
+                                            "select",
+                                            {
+                                              className: "kpb-select",
+                                              style: { width: "140px" },
+                                              value: iss.status || "TODO",
+                                              onChange: (e) => handleIssueStatus(iss.id, e.target.value),
+                                            },
+                                            ["TODO", "IN_PROGRESS", "IN_REVIEW", "DONE", "CANCELLED"].map((st) => h("option", { key: st, value: st }, st))
+                                          )
+                                        ),
+                                        h(
+                                          "td",
+                                          null,
+                                          iss.subtask_id
+                                            ? h("button", { className: "kpb-btn kpb-btn-sm", onClick: () => host.navigate(`/tasks/${iss.subtask_id}`) }, "Открыть подзадачу →")
+                                            : h("button", { className: "kpb-btn kpb-btn-sm", onClick: () => handleLaunchIssue(iss.id) }, "+ Создать подзадачу")
+                                        )
+                                      )
+                                    )
+                                  )
+                                )
+                          )
+                        )
+                      : null,
+                    tab === "artifacts"
+                      ? h(
+                          "div",
+                          { style: { display: "flex", flexDirection: "column", gap: "0.75rem" } },
+                          h(
+                            "div",
+                            { className: "kpb-row", style: { justifyContent: "space-between" } },
+                            h("span", { style: { color: "var(--muted-foreground)", fontSize: "0.8125rem" } }, "Артефакты компонента и родительского проекта"),
+                            h("button", { className: "kpb-btn kpb-btn-sm kpb-btn-primary", onClick: () => setNewArtModal(true) }, "+ Новый артефакт")
+                          ),
+                          h(
+                            "div",
+                            { className: "kpb-split" },
+                            h(
+                              "div",
+                              { className: "kpb-card", style: { padding: "0.5rem", display: "flex", flexDirection: "column", gap: "0.25rem", maxHeight: "65vh", overflowY: "auto" } },
+                              allArtifacts.length === 0
+                                ? h("div", { style: { padding: "1rem", color: "var(--muted-foreground)" } }, "Артефактов пока нет.")
+                                : allArtifacts.map((a) =>
+                                    h(
+                                      "div",
+                                      {
+                                        key: a.id,
+                                        className: "kpb-comp-item" + (activeArt && activeArt.id === a.id ? " active" : ""),
+                                        style: { marginLeft: 0 },
+                                        onClick: () => setSelArtifactId(a.id),
+                                      },
+                                      h("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, a.title),
+                                      h("span", { className: "kpb-badge" }, a.kind)
+                                    )
+                                  )
+                            ),
+                            h(
+                              "div",
+                              { className: "kpb-card", style: { maxHeight: "65vh", overflowY: "auto" } },
+                              !activeArt
+                                ? h("div", { style: { color: "var(--muted-foreground)" } }, "Выберите артефакт слева.")
+                                : (() => {
+                                    const parsed = stripFrontmatter(activeArt.content);
+                                    return h(
+                                      "div",
+                                      null,
+                                      h(
+                                        "div",
+                                        { className: "kpb-row", style: { justifyContent: "space-between", marginBottom: "0.75rem", paddingBottom: "0.5rem", borderBottom: "1px solid var(--border)" } },
+                                        h("div", { style: { fontWeight: 600 } }, activeArt.title),
+                                        h(
+                                          "div",
+                                          { className: "kpb-row" },
+                                          h("span", { className: "kpb-badge " + (activeArt.publish_status === "published" ? "kpb-badge-ok" : "kpb-badge-warn") }, activeArt.publish_status === "published" ? "Опубликован" : "Черновик"),
+                                          activeArt.publish_status !== "published"
+                                            ? h("button", { className: "kpb-btn kpb-btn-sm kpb-btn-primary", onClick: () => handlePublishArtifact(activeArt.id) }, "Опубликовать в Благорост")
+                                            : null
+                                        )
+                                      ),
+                                      parsed.frontmatter
+                                        ? h(
+                                            "details",
+                                            { style: { marginBottom: "0.75rem", fontSize: "0.75rem", color: "var(--muted-foreground)" } },
+                                            h("summary", { style: { cursor: "pointer" } }, "Метаданные документа"),
+                                            h("pre", { style: { background: "var(--muted)", padding: "0.5rem", borderRadius: "0.375rem", overflowX: "auto" } }, parsed.frontmatter)
+                                          )
+                                        : null,
+                                      h("div", { className: "kpb-md", dangerouslySetInnerHTML: { __html: renderSimpleMarkdown(parsed.body) } })
+                                    );
+                                  })()
+                            )
+                          )
+                        )
+                      : null,
+                    tab === "context"
+                      ? h(
+                          "div",
+                          { style: { display: "flex", flexDirection: "column", gap: "0.75rem" } },
+                          h(
+                            "div",
+                            { className: "kpb-row" },
+                            h("button", { className: "kpb-btn kpb-btn-sm" + (ctxMode === "chat" ? " kpb-btn-primary" : ""), onClick: () => setCtxMode("chat") }, "Чат проекта"),
+                            h("button", { className: "kpb-btn kpb-btn-sm" + (ctxMode === "meetings" ? " kpb-btn-primary" : ""), onClick: () => setCtxMode("meetings") }, "Звонки и заметки"),
+                            ctxMode === "chat"
+                              ? h("input", { className: "kpb-input", style: { maxWidth: "280px" }, placeholder: "Поиск по чату...", value: ctxQuery, onChange: (e) => setCtxQuery(e.target.value) })
+                              : null
+                          ),
+                          ctxMode === "chat"
+                            ? chatFiles.length === 0
+                              ? h("div", { className: "kpb-card", style: { color: "var(--muted-foreground)" } }, "Сообщений чата за последние 30 дней не найдено.")
+                              : chatFiles.map((f) =>
+                                  h(
+                                    "div",
+                                    { key: f.file, className: "kpb-card" },
+                                    h("div", { style: { fontWeight: 600, marginBottom: "0.5rem" } }, f.date),
+                                    h("div", { className: "kpb-md", dangerouslySetInnerHTML: { __html: renderSimpleMarkdown(f.content) } })
+                                  )
+                                )
+                            : h(
+                                "div",
+                                { className: "kpb-split" },
+                                h(
+                                  "div",
+                                  { className: "kpb-card", style: { padding: "0.5rem", display: "flex", flexDirection: "column", gap: "0.25rem" } },
+                                  meetings.length === 0
+                                    ? h("div", { style: { padding: "1rem", color: "var(--muted-foreground)" } }, "Записей звонков пока нет.")
+                                    : meetings.map((m) =>
+                                        h(
+                                          "div",
+                                          {
+                                            key: m.name,
+                                            className: "kpb-comp-item" + (selMeeting && selMeeting.name === m.name ? " active" : ""),
+                                            style: { marginLeft: 0 },
+                                            onClick: () => {
+                                              callAction("blago.context.meetings", {
+                                                project_id: comp.project_blago_id,
+                                                meeting_name: m.name,
+                                              }).then((res) => {
+                                                if (res.meetings && res.meetings[0]) setSelMeeting(res.meetings[0]);
+                                              });
+                                            },
+                                          },
+                                          h("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, m.name),
+                                          m.is_memo ? h("span", { className: "kpb-badge kpb-badge-ok" }, "memo") : null
+                                        )
+                                      )
+                                ),
+                                h(
+                                  "div",
+                                  { className: "kpb-card", style: { maxHeight: "65vh", overflowY: "auto" } },
+                                  !selMeeting
+                                    ? h("div", { style: { color: "var(--muted-foreground)" } }, "Выберите звонок слева.")
+                                    : h("div", { className: "kpb-md", dangerouslySetInnerHTML: { __html: renderSimpleMarkdown(selMeeting.content || "") } })
+                                )
+                              )
+                        )
+                      : null
+                  )
+                )
+          ),
+          // Open Component Task Modal
+          openModal
+            ? h(
+                "div",
+                { className: "kpb-modal-backdrop", onClick: () => setOpenModal(false) },
+                h(
+                  "div",
+                  { className: "kpb-modal", onClick: (e) => e.stopPropagation() },
+                  h("h3", { style: { margin: 0 } }, `Взять компонент #${comp && comp.blago_id} в работу`),
+                  h(
+                    "label",
+                    { style: { display: "flex", flexDirection: "column", gap: "0.25rem" } },
+                    h("span", { style: { fontSize: "0.75rem", color: "var(--muted-foreground)" } }, "Workflow (маршрут поставки)"),
+                    h(
+                      "select",
+                      { className: "kpb-select", value: wfId, onChange: (e) => setWfId(e.target.value) },
+                      (catalog.workflows || []).map((w) => h("option", { key: w.ID || w.id, value: w.ID || w.id }, w.Name || w.name))
+                    )
+                  ),
+                  h(
+                    "div",
+                    { style: { display: "flex", flexDirection: "column", gap: "0.35rem" } },
+                    h("span", { style: { fontSize: "0.75rem", color: "var(--muted-foreground)" } }, "Репозитории (выберите минимум один)"),
+                    (catalog.repositories || []).map((r) => {
+                      const rid = r.ID || r.id;
+                      const checked = selRepos.includes(rid);
+                      return h(
+                        "label",
+                        { key: rid, className: "kpb-row", style: { cursor: "pointer" } },
+                        h("input", {
+                          type: "checkbox",
+                          checked,
+                          onChange: () => setSelRepos((prev) => (prev.includes(rid) ? prev.filter((x) => x !== rid) : [...prev, rid])),
+                        }),
+                        h("span", null, r.Name || r.name)
+                      );
+                    })
+                  ),
+                  h(
+                    "label",
+                    { style: { display: "flex", flexDirection: "column", gap: "0.25rem" } },
+                    h("span", { style: { fontSize: "0.75rem", color: "var(--muted-foreground)" } }, "Профиль агента (необязательно)"),
+                    h(
+                      "select",
+                      { className: "kpb-select", value: agentProfId, onChange: (e) => setAgentProfId(e.target.value) },
+                      h("option", { value: "" }, "По умолчанию"),
+                      (catalog.agent_profiles || []).map((ap) =>
+                        h("option", { key: ap.ID || ap.id, value: ap.ID || ap.id }, ap.DisplayName || ap.Name || ap.name)
+                      )
+                    )
+                  ),
+                  h(
+                    "label",
+                    { className: "kpb-row", style: { cursor: "pointer" } },
+                    h("input", { type: "checkbox", checked: syncSubs, onChange: (e) => setSyncSubs(e.target.checked) }),
+                    h("span", null, "Создать подзадачи из открытых задач Благороста")
+                  ),
+                  h(
+                    "label",
+                    { className: "kpb-row", style: { cursor: "pointer" } },
+                    h("input", { type: "checkbox", checked: startAgent, onChange: (e) => setStartAgent(e.target.checked) }),
+                    h("span", null, "Сразу запустить агента на задаче")
+                  ),
+                  h(
+                    "div",
+                    { className: "kpb-row", style: { justifyContent: "flex-end" } },
+                    h("button", { className: "kpb-btn", onClick: () => setOpenModal(false) }, "Отмена"),
+                    h("button", { className: "kpb-btn kpb-btn-primary", disabled: openBusy, onClick: submitOpenTask }, openBusy ? "Создание..." : "Создать задачу и открыть")
+                  )
+                )
+              )
+            : null,
+          // Manual time modal
+          timeModal
+            ? h(
+                "div",
+                { className: "kpb-modal-backdrop", onClick: () => setTimeModal(false) },
+                h(
+                  "form",
+                  { className: "kpb-modal", onClick: (e) => e.stopPropagation(), onSubmit: handleManualTime },
+                  h("h3", { style: { margin: 0 } }, "Добавить время Мастера"),
+                  h("input", { className: "kpb-input", type: "number", min: 1, max: 1440, value: manualMins, onChange: (e) => setManualMins(e.target.value), placeholder: "Минуты", required: true }),
+                  h("input", { className: "kpb-input", value: manualNote, onChange: (e) => setManualNote(e.target.value), placeholder: "Заметка (что сделали)" }),
+                  h(
+                    "div",
+                    { className: "kpb-row", style: { justifyContent: "flex-end" } },
+                    h("button", { type: "button", className: "kpb-btn", onClick: () => setTimeModal(false) }, "Отмена"),
+                    h("button", { type: "submit", className: "kpb-btn kpb-btn-primary" }, "Записать")
+                  )
+                )
+              )
+            : null,
+          // New artifact modal
+          newArtModal
+            ? h(
+                "div",
+                { className: "kpb-modal-backdrop", onClick: () => setNewArtModal(false) },
+                h(
+                  "form",
+                  { className: "kpb-modal", onClick: (e) => e.stopPropagation(), onSubmit: handleSaveArtifact },
+                  h("h3", { style: { margin: 0 } }, "Новый артефакт"),
+                  h("input", { className: "kpb-input", value: artTitle, onChange: (e) => setArtTitle(e.target.value), placeholder: "Название (например, PRD v1)", required: true }),
+                  h(
+                    "select",
+                    { className: "kpb-select", value: artKind, onChange: (e) => setArtKind(e.target.value) },
+                    h("option", { value: "prd" }, "PRD"),
+                    h("option", { value: "arch" }, "Архитектура"),
+                    h("option", { value: "ux" }, "UX / Дизайн"),
+                    h("option", { value: "doc" }, "Документация")
+                  ),
+                  h("textarea", { className: "kpb-textarea", rows: 8, value: artContent, onChange: (e) => setArtContent(e.target.value), placeholder: "Markdown-содержимое...", required: true }),
+                  h(
+                    "div",
+                    { className: "kpb-row", style: { justifyContent: "flex-end" } },
+                    h("button", { type: "button", className: "kpb-btn", onClick: () => setNewArtModal(false) }, "Отмена"),
+                    h("button", { type: "submit", className: "kpb-btn kpb-btn-primary" }, "Сохранить")
+                  )
+                )
+              )
+            : null
+        );
+      }
+
+      registry.registerNavItem({
+        id: "blago-main",
+        label: "Благорост",
+        path: "/blago",
+        section: "main",
+      });
+      registry.registerRoute("/blago", BlagoPage);
+      registry.registerComponent("main-top-bar", TopBarWidget);
+    },
+
+    destroy() {
+      const el = document.getElementById(STYLE_ID);
+      if (el) el.remove();
+    },
+  });
+})();

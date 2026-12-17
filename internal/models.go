@@ -1,0 +1,125 @@
+package internal
+
+type Project struct {
+	BlagoID     string      `json:"blago_id"`
+	BlagoHash   string      `json:"blago_hash"`
+	Title       string      `json:"title"`
+	Description string      `json:"description"`
+	Status      string      `json:"status"`
+	Slug        string      `json:"slug"`
+	DirPath     string      `json:"dir_path"`
+	UpdatedAt   string      `json:"updated_at"`
+	Components  []Component `json:"components,omitempty"`
+}
+
+type Component struct {
+	BlagoID           string   `json:"blago_id"`
+	BlagoHash         string   `json:"blago_hash"`
+	ProjectBlagoID    string   `json:"project_blago_id"`
+	Title             string   `json:"title"`
+	Description       string   `json:"description"`
+	Status            string   `json:"status"`
+	Slug              string   `json:"slug"`
+	DirPath           string   `json:"dir_path"`
+	RepoIDs           []string `json:"repo_ids"`
+	RootTaskID        string   `json:"root_task_id,omitempty"`
+	MasterTimeIssueID string   `json:"master_time_issue_id,omitempty"`
+	UpdatedAt         string   `json:"updated_at"`
+}
+
+type Artifact struct {
+	ID            string `json:"id"`
+	Scope         string `json:"scope"` // "project" | "component"
+	ScopeID       string `json:"scope_id"`
+	BlagoReqID    string `json:"blago_req_id,omitempty"`
+	Kind          string `json:"kind"` // prd | arch | ux | bpmn | mermaid | file | other
+	Title         string `json:"title"`
+	FilePath      string `json:"file_path"`
+	PublishMode   string `json:"publish_mode"`   // manual | auto
+	PublishStatus string `json:"publish_status"` // published | pending_approval
+	Content       string `json:"content,omitempty"`
+	UpdatedAt     string `json:"updated_at"`
+}
+
+type BlagoIssue struct {
+	ID          string `json:"id"`
+	Hash        string `json:"hash,omitempty"`
+	Title       string `json:"title"`
+	Status      string `json:"status"`
+	ProjectID   string `json:"project_id"`
+	ComponentID string `json:"component_id"`
+	FilePath    string `json:"file_path"`
+	Description string `json:"description,omitempty"`
+	SubtaskID   string `json:"subtask_id,omitempty"`
+}
+
+type BlagoSnapshot struct {
+	Projects   []Project
+	Components []Component
+	Artifacts  []Artifact
+	Issues     []BlagoIssue
+}
+
+type UserAccount struct {
+	UserID              string   `json:"user_id"`
+	BlagoUsername       string   `json:"blago_username"`
+	BlagoCoopname       string   `json:"blago_coopname"`
+	BlagoEnv            string   `json:"blago_env"`
+	BlagoDir            string   `json:"blago_dir"`
+	SessionStatus       string   `json:"session_status"` // active | expired | unlinked
+	AllowedProjectIDs   []string `json:"allowed_project_ids"`
+	AllowedComponentIDs []string `json:"allowed_component_ids"`
+	LastPullAt          string   `json:"last_pull_at,omitempty"`
+	LastError           string   `json:"last_error,omitempty"`
+	LinkedAt            string   `json:"linked_at"`
+	UpdatedAt           string   `json:"updated_at"`
+}
+
+type MasterTimeLog struct {
+	ID               string `json:"id"`
+	ComponentBlagoID string `json:"component_blago_id"`
+	UserID           string `json:"user_id"`
+	BlagoIssueID     string `json:"blago_issue_id"`
+	StartedAt        string `json:"started_at"`
+	StoppedAt        string `json:"stopped_at"`
+	Minutes          int    `json:"minutes"`
+	Note             string `json:"note"`
+	SyncedToBlago    bool   `json:"synced_to_blago"`
+}
+
+type MasterTimeSummary struct {
+	ComponentBlagoID  string          `json:"component_blago_id"`
+	MasterTimeIssueID string          `json:"master_time_issue_id"`
+	ActiveLog         *MasterTimeLog  `json:"active_log"`
+	TotalMinutes      int             `json:"total_minutes"`
+	Logs              []MasterTimeLog `json:"logs"`
+}
+
+type GlobalActiveTimer struct {
+	ActiveLog      *MasterTimeLog `json:"active_log"`
+	ComponentTitle string         `json:"component_title,omitempty"`
+	ProjectBlagoID string         `json:"project_blago_id,omitempty"`
+	ProjectTitle   string         `json:"project_title,omitempty"`
+}
+
+type ChatMessageFile struct {
+	Date    string `json:"date"`
+	File    string `json:"file"`
+	Content string `json:"content"`
+}
+
+type MeetingEntry struct {
+	Name      string `json:"name"`
+	Date      string `json:"date"`
+	IsMemo    bool   `json:"is_memo"`
+	SizeBytes int64  `json:"size_bytes"`
+	Content   string `json:"content,omitempty"`
+}
+
+type TaskLink struct {
+	Kind       string `json:"kind"` // "component" | "issue"
+	BlagoID    string `json:"blago_id"`
+	TaskID     string `json:"task_id"`
+	ParentID   string `json:"parent_id,omitempty"`
+	UpdatedAt  string `json:"updated_at"`
+}
