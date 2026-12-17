@@ -212,6 +212,15 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 		if _, err := p.CheckComponentAccess(ctx, actorID, compID); err != nil {
 			return jsonError(403, err.Error()), nil
 		}
+		// Lazy-load a single issue's full markdown description without inflating the list payload
+		if issueID := firstString(body, "issue_id"); issueID != "" {
+			for _, iss := range p.getComponentIssues(ctx, actorID, compID) {
+				if iss.ID == issueID {
+					return jsonOK(map[string]any{"issue": iss}), nil
+				}
+			}
+			return jsonError(404, "задача не найдена"), nil
+		}
 		comp, err := p.store.GetComponent(ctx, compID)
 		if err != nil || comp == nil {
 			return jsonError(404, "компонент не найден"), nil
@@ -219,7 +228,16 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 		proj, _ := p.store.GetProject(ctx, comp.ProjectBlagoID)
 		compArts, _ := p.store.ListArtifacts(ctx, "component", compID)
 		projArts, _ := p.store.ListArtifacts(ctx, "project", comp.ProjectBlagoID)
+		for i := range compArts {
+			compArts[i].Content = ""
+		}
+		for i := range projArts {
+			projArts[i].Content = ""
+		}
 		issues := p.getComponentIssues(ctx, actorID, compID)
+		for i := range issues {
+			issues[i].Description = ""
+		}
 		timeSummary, _ := p.GetMasterTimeSummary(ctx, compID)
 
 		compTasks, _ := p.listHydratedComponentTasks(ctx, workspaceID, comp)

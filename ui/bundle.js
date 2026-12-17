@@ -502,12 +502,18 @@
         const [manualMins, setManualMins] = useState("30");
         const [manualNote, setManualNote] = useState("");
 
-        // Artifacts state
+        // Artifacts state (lazy-loaded full content)
         const [selArtifactId, setSelArtifactId] = useState("");
+        const [loadedArtifact, setLoadedArtifact] = useState(null);
+        const [artLoading, setArtLoading] = useState(false);
         const [newArtModal, setNewArtModal] = useState(false);
         const [artTitle, setArtTitle] = useState("");
         const [artKind, setArtKind] = useState("prd");
         const [artContent, setArtContent] = useState("");
+
+        // Issue detail modal (lazy-loaded full Markdown)
+        const [selIssue, setSelIssue] = useState(null);
+        const [issueLoading, setIssueLoading] = useState(false);
 
         // Context state
         const [ctxMode, setCtxMode] = useState("chat"); // chat | meetings
@@ -574,10 +580,37 @@
         useEffect(() => {
           if (selectedCompId) {
             setSelArtifactId("");
+            setLoadedArtifact(null);
+            setSelIssue(null);
             setSelMeeting(null);
             loadComponent(selectedCompId);
           }
         }, [selectedCompId]);
+
+        useEffect(() => {
+          if (tab !== "artifacts" || !selArtifactId) return;
+          setArtLoading(true);
+          callAction("blago.artifact.get", { artifact_id: selArtifactId })
+            .then((art) => setLoadedArtifact(art))
+            .catch(() => setLoadedArtifact(null))
+            .finally(() => setArtLoading(false));
+        }, [tab, selArtifactId]);
+
+        const openIssueDetail = async (iss) => {
+          setSelIssue(iss);
+          setIssueLoading(true);
+          try {
+            const res = await callAction("blago.component", {
+              component_id: selectedCompId,
+              issue_id: iss.id,
+            });
+            if (res && res.issue) setSelIssue(res.issue);
+          } catch (err) {
+            host.toast.error(err.message || "Не удалось загрузить описание задачи");
+          } finally {
+            setIssueLoading(false);
+          }
+        };
 
         useEffect(() => {
           if (tab !== "context" || !compData || !compData.component) return;
@@ -967,15 +1000,15 @@
                         ? h("button", { className: "kpb-btn kpb-btn-sm", onClick: handleTimerStop }, `■ Стоп (${elapsedMinutes(activeLog.started_at)}м)`)
                         : h("button", { className: "kpb-btn kpb-btn-sm", onClick: handleTimerStart }, "▶ Старт"),
                       h("button", { className: "kpb-btn kpb-btn-sm", onClick: () => setTimeModal(true) }, "+ Время"),
-                      // Primary Component -> Native Task CTA (always allow new launch)
-                      rootTask
+                      // Primary Component -> Native Task CTA (show quick open only when exactly 1 active launch)
+                      compTasks.length === 1
                         ? h(
                             "button",
                             {
                               className: "kpb-btn",
-                              onClick: () => host.navigate(`/tasks/${rootTask.ID || rootTask.id}`),
+                              onClick: () => host.navigate(`/tasks/${compTasks[0].task_id}`),
                             },
-                            `Открыть активную →`
+                            "Открыть активную →"
                           )
                         : null,
                       h("button", { className: "kpb-btn kpb-btn-primary", onClick: openWorkModal }, "+ Новый запуск")
@@ -986,7 +1019,8 @@
                     { className: "kpb-tabs" },
                     h("button", { className: "kpb-tab" + (tab === "issues" ? " active" : ""), onClick: () => setTab("issues") }, `Задачи и подзадачи (${issues.length})`),
                     h("button", { className: "kpb-tab" + (tab === "artifacts" ? " active" : ""), onClick: () => setTab("artifacts") }, `Артефакты (${allArtifacts.length})`),
-                    h("button", { className: "kpb-tab" + (tab === "context" ? " active" : ""), onClick: () => setTab("context") }, "Контекст (Чаты и Звонки)")
+                    h("button", { className: "kpb-tab" + (tab === "context" ? " active" : ""), onClick: () => setTab("context") }, "Контекст (Чаты и Звонки)"),
+                    h("button", { className: "kpb-tab" + (tab === "description" ? " active" : ""), onClick: () => setTab("description") }, "Описание")
                   ),
                   h(
                     "div",
@@ -995,9 +1029,6 @@
                       ? h(
                           "div",
                           { style: { display: "flex", flexDirection: "column", gap: "1rem" } },
-                          comp.description
-                            ? h("div", { className: "kpb-card kpb-md", dangerouslySetInnerHTML: { __html: renderSimpleMarkdown(comp.description) } })
-                            : null,
                           compTasks.length > 0
                             ? h(
                                 "div",
@@ -1039,8 +1070,8 @@
                                       h(
                                         "tr",
                                         { key: iss.id },
-                                        h("td", { style: { fontFamily: "monospace", whiteSpace: "nowrap" } }, iss.id),
-                                        h("td", null, iss.title),
+                                        h("td", { style: { fontFamily: "monospace", whiteSpace: "nowrap", cursor: "pointer" }, onClick: () => openIssueDetail(iss) }, iss.id),
+                                        h("td", { style: { cursor: "pointer" }, onClick: () => openIssueDetail(iss) }, iss.title),
                                         h(
                                           "td",
                                           null,
@@ -1067,6 +1098,15 @@
                                   )
                                 )
                           )
+                        )
+                      : null,
+                    tab === "description"
+                      ? h(
+                          "div",
+                          { className: "kpb-card kpb-md" },
+                          comp.description
+                            ? h("div", { dangerouslySetInnerHTML: { __html: renderSimpleMarkdown(comp.description) } })
+                            : h("div", { style: { color: "var(--muted-foreground)" } }, "Описание компонента не заполнено.")
                         )
                       : null,
                     tab === "artifacts"
@@ -1096,8 +1136,7 @@
                                         style: { marginLeft: 0 },
                                         onClick: () => setSelArtifactId(a.id),
                                       },
-                                      h("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, a.title),
-                                      h("span", { className: "kpb-badge" }, a.kind)
+                                      h("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, a.title)
                                     )
                                   )
                             ),
@@ -1106,35 +1145,38 @@
                               { className: "kpb-card", style: { maxHeight: "65vh", overflowY: "auto" } },
                               !activeArt
                                 ? h("div", { style: { color: "var(--muted-foreground)" } }, "Выберите артефакт слева.")
-                                : (() => {
-                                    const parsed = stripFrontmatter(activeArt.content);
-                                    return h(
-                                      "div",
-                                      null,
-                                      h(
+                                : artLoading
+                                  ? h("div", { style: { color: "var(--muted-foreground)" } }, "Загрузка документа...")
+                                  : (() => {
+                                      const fullArt = (loadedArtifact && loadedArtifact.id === activeArt.id) ? loadedArtifact : activeArt;
+                                      const parsed = stripFrontmatter(fullArt.content);
+                                      return h(
                                         "div",
-                                        { className: "kpb-row", style: { justifyContent: "space-between", marginBottom: "0.75rem", paddingBottom: "0.5rem", borderBottom: "1px solid var(--border)" } },
-                                        h("div", { style: { fontWeight: 600 } }, activeArt.title),
+                                        null,
                                         h(
                                           "div",
-                                          { className: "kpb-row" },
-                                          h("span", { className: "kpb-badge " + (activeArt.publish_status === "published" ? "kpb-badge-ok" : "kpb-badge-warn") }, activeArt.publish_status === "published" ? "Опубликован" : "Черновик"),
-                                          activeArt.publish_status !== "published"
-                                            ? h("button", { className: "kpb-btn kpb-btn-sm kpb-btn-primary", onClick: () => handlePublishArtifact(activeArt.id) }, "Опубликовать в Благорост")
-                                            : null
-                                        )
-                                      ),
-                                      parsed.frontmatter
-                                        ? h(
-                                            "details",
-                                            { style: { marginBottom: "0.75rem", fontSize: "0.75rem", color: "var(--muted-foreground)" } },
-                                            h("summary", { style: { cursor: "pointer" } }, "Метаданные документа"),
-                                            h("pre", { style: { background: "var(--muted)", padding: "0.5rem", borderRadius: "0.375rem", overflowX: "auto" } }, parsed.frontmatter)
+                                          { className: "kpb-row", style: { justifyContent: "space-between", marginBottom: "0.75rem", paddingBottom: "0.5rem", borderBottom: "1px solid var(--border)" } },
+                                          h("div", { style: { fontWeight: 600 } }, fullArt.title),
+                                          h(
+                                            "div",
+                                            { className: "kpb-row" },
+                                            h("span", { className: "kpb-badge " + (fullArt.publish_status === "published" ? "kpb-badge-ok" : "kpb-badge-warn") }, fullArt.publish_status === "published" ? "Опубликован" : "Черновик"),
+                                            fullArt.publish_status !== "published"
+                                              ? h("button", { className: "kpb-btn kpb-btn-sm kpb-btn-primary", onClick: () => handlePublishArtifact(fullArt.id) }, "Опубликовать в Благорост")
+                                              : null
                                           )
-                                        : null,
-                                      h("div", { className: "kpb-md", dangerouslySetInnerHTML: { __html: renderSimpleMarkdown(parsed.body) } })
-                                    );
-                                  })()
+                                        ),
+                                        parsed.frontmatter
+                                          ? h(
+                                              "details",
+                                              { style: { marginBottom: "0.75rem", fontSize: "0.75rem", color: "var(--muted-foreground)" } },
+                                              h("summary", { style: { cursor: "pointer" } }, "Метаданные документа"),
+                                              h("pre", { style: { background: "var(--muted)", padding: "0.5rem", borderRadius: "0.375rem", overflowX: "auto" } }, parsed.frontmatter)
+                                            )
+                                          : null,
+                                        h("div", { className: "kpb-md", dangerouslySetInnerHTML: { __html: renderSimpleMarkdown(parsed.body) } })
+                                      );
+                                    })()
                             )
                           )
                         )
@@ -1284,6 +1326,49 @@
                     h("button", { className: "kpb-btn", onClick: () => setOpenModal(false) }, "Отмена"),
                     h("button", { className: "kpb-btn kpb-btn-primary", disabled: openBusy, onClick: submitOpenTask }, openBusy ? "Создание..." : "Создать задачу и открыть")
                   )
+                )
+              )
+            : null,
+          // Issue detail modal (lazy-loaded Markdown)
+          selIssue
+            ? h(
+                "div",
+                { className: "kpb-modal-backdrop", onClick: () => setSelIssue(null) },
+                h(
+                  "div",
+                  { className: "kpb-modal", style: { maxWidth: "740px" }, onClick: (e) => e.stopPropagation() },
+                  h(
+                    "div",
+                    { className: "kpb-row", style: { justifyContent: "space-between" } },
+                    h("h3", { style: { margin: 0 } }, `${selIssue.id} · ${selIssue.title}`),
+                    h("button", { className: "kpb-btn kpb-btn-sm", onClick: () => setSelIssue(null) }, "✕")
+                  ),
+                  h(
+                    "div",
+                    { className: "kpb-row", style: { justifyContent: "space-between" } },
+                    h(
+                      "select",
+                      {
+                        className: "kpb-select",
+                        style: { width: "160px" },
+                        value: selIssue.status || "TODO",
+                        onChange: (e) => {
+                          const st = e.target.value;
+                          setSelIssue(Object.assign({}, selIssue, { status: st }));
+                          handleIssueStatus(selIssue.id, st);
+                        },
+                      },
+                      ["TODO", "IN_PROGRESS", "IN_REVIEW", "DONE", "CANCELLED"].map((st) => h("option", { key: st, value: st }, st))
+                    ),
+                    selIssue.subtask_id
+                      ? h("button", { className: "kpb-btn kpb-btn-primary kpb-btn-sm", onClick: () => { setSelIssue(null); host.navigate(`/tasks/${selIssue.subtask_id}`); } }, "Открыть →")
+                      : h("button", { className: "kpb-btn kpb-btn-primary kpb-btn-sm", onClick: () => { const id = selIssue.id; setSelIssue(null); handleLaunchIssue(id); } }, "В работу →")
+                  ),
+                  issueLoading
+                    ? h("div", { style: { color: "var(--muted-foreground)" } }, "Загрузка описания задачи...")
+                    : selIssue.description
+                      ? h("div", { className: "kpb-md", dangerouslySetInnerHTML: { __html: renderSimpleMarkdown(stripFrontmatter(selIssue.description).body) } })
+                      : h("div", { style: { color: "var(--muted-foreground)" } }, "Описание задачи пустое.")
                 )
               )
             : null,

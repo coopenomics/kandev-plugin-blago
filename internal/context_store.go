@@ -88,7 +88,22 @@ func (p *BlagoPlugin) QueryProjectChat(ctx context.Context, userID, projectID st
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Date > out[j].Date })
-	return out, nil
+	// Cap total payload to stay safely under plugin action response limit
+	const maxTotalBytes = 160 * 1024
+	total := 0
+	trimmed := make([]ChatMessageFile, 0, len(out))
+	for _, f := range out {
+		if total+len(f.Content) > maxTotalBytes {
+			if len(trimmed) == 0 && len(f.Content) > maxTotalBytes {
+				f.Content = f.Content[:maxTotalBytes] + "\n\n... (обрезано по лимиту размера)"
+				trimmed = append(trimmed, f)
+			}
+			break
+		}
+		total += len(f.Content)
+		trimmed = append(trimmed, f)
+	}
+	return trimmed, nil
 }
 
 func (p *BlagoPlugin) ListProjectMeetings(ctx context.Context, userID, projectID, meetingName string) ([]MeetingEntry, error) {
@@ -118,6 +133,9 @@ func (p *BlagoPlugin) ListProjectMeetings(ctx context.Context, userID, projectID
 		if info != nil {
 			size = info.Size()
 		}
+		if size == 0 {
+			continue
+		}
 		date := ""
 		if len(name) >= 10 {
 			date = name[:10]
@@ -130,7 +148,12 @@ func (p *BlagoPlugin) ListProjectMeetings(ctx context.Context, userID, projectID
 		}
 		if meetingName != "" {
 			if raw, rerr := os.ReadFile(filepath.Join(meetDir, name)); rerr == nil {
-				item.Content = string(raw)
+				content := string(raw)
+				const maxMeetingBytes = 160 * 1024
+				if len(content) > maxMeetingBytes {
+					content = content[:maxMeetingBytes] + "\n\n... (обрезано по лимиту размера)"
+				}
+				item.Content = content
 			}
 		}
 		out = append(out, item)
