@@ -325,7 +325,7 @@ func (p *BlagoPlugin) pushMasterTimeAsync(userID, componentID, logID string, min
 	}
 	if issueID == "" {
 		title := fmt.Sprintf("Управление производством: %s", comp.Title)
-		desc := "Учёт времени Мастера на координацию и приёмку компонента в BLAGODEV."
+		desc := "Координация и приёмка результатов интеллектуальной деятельности по компоненту."
 		createdID, cerr := tr.CreateIssue(ctx, componentID, title, desc)
 		if cerr != nil {
 			return
@@ -339,11 +339,11 @@ func (p *BlagoPlugin) pushMasterTimeAsync(userID, componentID, logID string, min
 		return
 	}
 
-	// Find issue markdown file in user's BlagoDir, increment fact_hours (and ensure username in creators),
-	// append shift note to body, and push via blago CLI (which sends capitalAddWorklog for the delta).
+	// Find issue markdown file in user's BlagoDir, increment fact_hours (and ensure username in creators)
+	// in frontmatter only (never write time entries into the issue body), then push via blago CLI.
 	issueFile := findIssueFile(acct.BlagoDir, issueID)
 	if issueFile != "" {
-		if uerr := applyFactHoursDelta(issueFile, acct.BlagoUsername, minutes, note); uerr == nil {
+		if uerr := applyFactHoursDelta(issueFile, acct.BlagoUsername, minutes); uerr == nil {
 			if rel, rerr := filepath.Rel(acct.BlagoDir, issueFile); rerr == nil {
 				if perr := tr.PushPaths(ctx, []string{rel}); perr == nil {
 					_ = p.store.FinishMasterTimeLog(ctx, logID, issueID, time.Now().UTC().Format(time.RFC3339), minutes, note, true)
@@ -355,7 +355,7 @@ func (p *BlagoPlugin) pushMasterTimeAsync(userID, componentID, logID string, min
 	_ = p.store.FinishMasterTimeLog(ctx, logID, issueID, time.Now().UTC().Format(time.RFC3339), minutes, note, false)
 }
 
-func applyFactHoursDelta(issueFile, username string, minutes int, note string) error {
+func applyFactHoursDelta(issueFile, username string, minutes int) error {
 	raw, err := os.ReadFile(issueFile)
 	if err != nil {
 		return err
@@ -442,7 +442,6 @@ func applyFactHoursDelta(issueFile, username string, minutes int, note string) e
 		out.WriteString(trimmedBody)
 		out.WriteString("\n")
 	}
-	out.WriteString(fmt.Sprintf("\n- **%s** (+%d мин / +%.2f ч): %s\n", time.Now().Format("2006-01-02 15:04"), minutes, deltaHours, strings.TrimSpace(note)))
 	return os.WriteFile(issueFile, out.Bytes(), 0o644)
 }
 
