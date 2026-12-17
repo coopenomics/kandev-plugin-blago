@@ -124,16 +124,12 @@ func (t *CLITransport) Pull(ctx context.Context, target string) error {
 func (t *CLITransport) CreateIssue(ctx context.Context, componentID, title, desc string) (string, error) {
 	var raw string
 	err := t.enqueue(ctx, func(opCtx context.Context) error {
-		args := []string{"create", "issue", componentID, title}
+		args := []string{"create", "issue", "--set-self", componentID, title}
 		if strings.TrimSpace(desc) != "" {
 			args = append(args, desc)
 		}
 		out, err := t.runCLI(opCtx, args...)
 		raw = out
-		if err != nil {
-			return err
-		}
-		_, err = t.runCLI(opCtx, "push")
 		return err
 	})
 	return strings.TrimSpace(raw), err

@@ -539,19 +539,40 @@ func (p *BlagoPlugin) UpdateIssueStatusInBlago(ctx context.Context, userID, issu
 	return nil
 }
 
+var issueIDTokenRE = regexp.MustCompile(`\b[A-Z0-9]{2,6}-\d+\b`)
+
 func (p *BlagoPlugin) CreateIssueInBlago(ctx context.Context, userID, workspaceID, componentID, title, description string, createSubtask bool) (string, *pluginsdk.Task, error) {
 	if _, err := p.CheckComponentAccess(ctx, userID, componentID); err != nil {
 		return "", nil, err
+	}
+	// Idempotency guard: if an issue with the exact same title already exists in this component, return it instead of creating a duplicate.
+	normTitle := strings.ToLower(strings.TrimSpace(title))
+	for _, existing := range p.getComponentIssues(ctx, userID, componentID) {
+		if strings.ToLower(strings.TrimSpace(existing.Title)) == normTitle && existing.ID != "" {
+			return existing.ID, nil, nil
+		}
 	}
 	tr, acct, err := p.getUserTransport(userID)
 	if err != nil {
 		return "", nil, err
 	}
-	issueID, err := tr.CreateIssue(ctx, componentID, title, description)
+	rawOut, err := tr.CreateIssue(ctx, componentID, title, description)
 	if err != nil {
 		return "", nil, err
 	}
-	_ = p.indexUserBlagoDir(ctx, userID, acct.BlagoDir)
+	issueID := issueIDTokenRE.FindString(rawOut)
+	if issueID == "" {
+		issueID = strings.TrimSpace(rawOut)
+	}
+	// Refresh index and move newly created issue to IN_PROGRESS in background so MCP returns immediately
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		_ = p.indexUserBlagoDir(bgCtx, userID, acct.BlagoDir)
+		if issueID != "" {
+			_ = p.UpdateIssueStatusInBlago(bgCtx, userID, issueID, "IN_PROGRESS")
+		}
+	}()
 
 	var sub *pluginsdk.Task
 	if createSubtask && issueID != "" && workspaceID != "" {
