@@ -655,6 +655,11 @@
           const wfs = catalog.workflows || [];
           const fullWf = wfs.find((w) => (w.Name || w.name || "").toLowerCase().includes("полный релиз")) || wfs[0];
           setWfId(fullWf ? (fullWf.ID || fullWf.id) : "");
+          const profs = catalog.agent_profiles || [];
+          const defProf = profs.find((p) => (p.Name || p.name || "").toLowerCase().includes("оркестратор"))
+            || profs.find((p) => (p.Name || p.name || "").toLowerCase().includes("gemini 4 neon"))
+            || profs[0];
+          if (!agentProfId && defProf) setAgentProfId(defProf.ID || defProf.id);
           setSelRepos(compData.component.repo_ids || []);
           setOpenModal(true);
         };
