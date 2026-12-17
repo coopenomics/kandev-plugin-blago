@@ -489,7 +489,7 @@
         const [wfId, setWfId] = useState("");
         const [selRepos, setSelRepos] = useState([]);
         const [agentProfId, setAgentProfId] = useState("");
-        const [syncSubs, setSyncSubs] = useState(true);
+        const [syncSubs, setSyncSubs] = useState(false);
         const [startAgent, setStartAgent] = useState(false);
         const [openBusy, setOpenBusy] = useState(false);
 
@@ -982,7 +982,7 @@
                                   h(
                                     "thead",
                                     null,
-                                    h("tr", null, h("th", null, "ID"), h("th", null, "Задача"), h("th", null, "Статус Благороста"), h("th", null, "Подзадача BLAGODEV"))
+                                    h("tr", null, h("th", null, "ID"), h("th", null, "Задача"), h("th", null, "Статус"), h("th", null, "Действие"))
                                   ),
                                   h(
                                     "tbody",
@@ -1011,8 +1011,8 @@
                                           "td",
                                           null,
                                           iss.subtask_id
-                                            ? h("button", { className: "kpb-btn kpb-btn-sm", onClick: () => host.navigate(`/tasks/${iss.subtask_id}`) }, "Открыть подзадачу →")
-                                            : h("button", { className: "kpb-btn kpb-btn-sm", onClick: () => handleLaunchIssue(iss.id) }, "+ Создать подзадачу")
+                                            ? h("button", { className: "kpb-btn kpb-btn-sm", onClick: () => host.navigate(`/tasks/${iss.subtask_id}`) }, "Открыть →")
+                                            : h("button", { className: "kpb-btn kpb-btn-sm", onClick: () => handleLaunchIssue(iss.id) }, "В работу →")
                                         )
                                       )
                                     )
@@ -1203,9 +1203,13 @@
                       "select",
                       { className: "kpb-select", value: agentProfId, onChange: (e) => setAgentProfId(e.target.value) },
                       h("option", { value: "" }, "По умолчанию"),
-                      (catalog.agent_profiles || []).map((ap) =>
-                        h("option", { key: ap.ID || ap.id, value: ap.ID || ap.id }, ap.DisplayName || ap.Name || ap.name)
-                      )
+                      (catalog.agent_profiles || []).map((ap) => {
+                        const name = ap.Name || ap.name || ap.DisplayName || ap.ID || ap.id;
+                        const provider = ap.DisplayName && ap.DisplayName !== name ? ap.DisplayName : "";
+                        const model = ap.Model || ap.model || "";
+                        const extra = [provider, model].filter(Boolean).join(" · ");
+                        return h("option", { key: ap.ID || ap.id, value: ap.ID || ap.id }, extra ? `${name} (${extra})` : name);
+                      })
                     )
                   ),
                   h(
