@@ -1,6 +1,7 @@
 package internal
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 func (p *BlagoPlugin) GetGlobalActiveTimer(ctx context.Context, userID string) (*GlobalActiveTimer, error) {
@@ -336,13 +339,11 @@ func (p *BlagoPlugin) pushMasterTimeAsync(userID, componentID, logID string, min
 		return
 	}
 
-	// Find issue markdown file in user's BlagoDir and append time log entry, then push
+	// Find issue markdown file in user's BlagoDir, increment fact_hours (and ensure username in creators),
+	// append shift note to body, and push via blago CLI (which sends capitalAddWorklog for the delta).
 	issueFile := findIssueFile(acct.BlagoDir, issueID)
 	if issueFile != "" {
-		entry := fmt.Sprintf("\n- **%s** (+%d мин): %s\n", time.Now().Format("2006-01-02 15:04"), minutes, strings.TrimSpace(note))
-		if f, oerr := os.OpenFile(issueFile, os.O_APPEND|os.O_WRONLY, 0o644); oerr == nil {
-			_, _ = f.WriteString(entry)
-			_ = f.Close()
+		if uerr := applyFactHoursDelta(issueFile, acct.BlagoUsername, minutes, note); uerr == nil {
 			if rel, rerr := filepath.Rel(acct.BlagoDir, issueFile); rerr == nil {
 				if perr := tr.PushPaths(ctx, []string{rel}); perr == nil {
 					_ = p.store.FinishMasterTimeLog(ctx, logID, issueID, time.Now().UTC().Format(time.RFC3339), minutes, note, true)
@@ -352,6 +353,97 @@ func (p *BlagoPlugin) pushMasterTimeAsync(userID, componentID, logID string, min
 		}
 	}
 	_ = p.store.FinishMasterTimeLog(ctx, logID, issueID, time.Now().UTC().Format(time.RFC3339), minutes, note, false)
+}
+
+func applyFactHoursDelta(issueFile, username string, minutes int, note string) error {
+	raw, err := os.ReadFile(issueFile)
+	if err != nil {
+		return err
+	}
+	meta, body := parseFrontmatter(raw)
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	username = strings.TrimSpace(username)
+	if username == "" {
+		username = "ant"
+	}
+
+	// Ensure username is in creators (required by blago-cli for fact_hours push)
+	var creators []string
+	hasUser := false
+	if rawCreators, ok := meta["creators"]; ok && rawCreators != nil {
+		if list, okList := rawCreators.([]any); okList {
+			for _, c := range list {
+				cs := strings.TrimSpace(fmt.Sprint(c))
+				if cs != "" {
+					creators = append(creators, cs)
+					if cs == username {
+						hasUser = true
+					}
+				}
+			}
+		}
+	}
+	if !hasUser {
+		creators = append(creators, username)
+	}
+	meta["creators"] = creators
+
+	// Read existing fact_hours array and add delta hours (rounded to 2 decimals, min 0.02h)
+	deltaHours := math.Round((float64(minutes)/60.0)*100) / 100
+	if deltaHours <= 0 && minutes > 0 {
+		deltaHours = 0.02
+	}
+	type fhEntry struct {
+		Username string  `yaml:"username"`
+		Hours    float64 `yaml:"hours"`
+	}
+	var entries []fhEntry
+	foundFH := false
+	if rawFH, ok := meta["fact_hours"]; ok && rawFH != nil {
+		if list, okList := rawFH.([]any); okList {
+			for _, item := range list {
+				if m, okMap := item.(map[string]any); okMap {
+					u := strings.TrimSpace(fmt.Sprint(m["username"]))
+					var hrs float64
+					switch v := m["hours"].(type) {
+					case float64:
+						hrs = v
+					case int:
+						hrs = float64(v)
+					}
+					if u == username {
+						hrs = math.Round((hrs+deltaHours)*100) / 100
+						foundFH = true
+					}
+					if u != "" {
+						entries = append(entries, fhEntry{Username: u, Hours: hrs})
+					}
+				}
+			}
+		}
+	}
+	if !foundFH {
+		entries = append(entries, fhEntry{Username: username, Hours: deltaHours})
+	}
+	meta["fact_hours"] = entries
+
+	fmBytes, err := yaml.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	var out bytes.Buffer
+	out.WriteString("---\n")
+	out.Write(fmBytes)
+	out.WriteString("---\n")
+	trimmedBody := strings.TrimRight(body, "\n")
+	if trimmedBody != "" {
+		out.WriteString(trimmedBody)
+		out.WriteString("\n")
+	}
+	out.WriteString(fmt.Sprintf("\n- **%s** (+%d мин / +%.2f ч): %s\n", time.Now().Format("2006-01-02 15:04"), minutes, deltaHours, strings.TrimSpace(note)))
+	return os.WriteFile(issueFile, out.Bytes(), 0o644)
 }
 
 func findIssueFile(blagoDir, issueID string) string {
