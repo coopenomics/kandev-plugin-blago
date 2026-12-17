@@ -111,6 +111,24 @@ CREATE TABLE IF NOT EXISTS component_tasks (
 	created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_component_tasks_comp ON component_tasks(component_blago_id);
+
+CREATE TABLE IF NOT EXISTS master_shifts (
+	id TEXT PRIMARY KEY,
+	user_id TEXT NOT NULL,
+	started_at TEXT NOT NULL,
+	stopped_at TEXT NOT NULL DEFAULT '',
+	total_minutes INTEGER NOT NULL DEFAULT 0,
+	note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_master_shifts_user ON master_shifts(user_id, stopped_at);
+
+CREATE TABLE IF NOT EXISTS master_shift_activity (
+	shift_id TEXT NOT NULL,
+	component_blago_id TEXT NOT NULL,
+	events_count INTEGER NOT NULL DEFAULT 1,
+	last_event_at TEXT NOT NULL,
+	PRIMARY KEY (shift_id, component_blago_id)
+);
 `
 
 func OpenStore(dataDir string) (*Store, error) {
@@ -697,4 +715,82 @@ func (s *Store) GetComponentTaskByTaskID(ctx context.Context, taskID string) (*C
 		return nil, err
 	}
 	return &ct, nil
+}
+
+func (s *Store) GetActiveShift(ctx context.Context, userID string) (*MasterShift, error) {
+	var sh MasterShift
+	var row *sql.Row
+	if userID != "" {
+		row = s.db.QueryRowContext(ctx, `
+			SELECT id, user_id, started_at, stopped_at, total_minutes, note
+			FROM master_shifts WHERE user_id = ? AND stopped_at = ''
+			ORDER BY started_at DESC LIMIT 1
+		`, userID)
+	} else {
+		row = s.db.QueryRowContext(ctx, `
+			SELECT id, user_id, started_at, stopped_at, total_minutes, note
+			FROM master_shifts WHERE stopped_at = ''
+			ORDER BY started_at DESC LIMIT 1
+		`)
+	}
+	err := row.Scan(&sh.ID, &sh.UserID, &sh.StartedAt, &sh.StoppedAt, &sh.TotalMinutes, &sh.Note)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &sh, nil
+}
+
+func (s *Store) CreateShift(ctx context.Context, sh MasterShift) (*MasterShift, error) {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO master_shifts (id, user_id, started_at, stopped_at, total_minutes, note)
+		VALUES (?, ?, ?, '', 0, '')
+	`, sh.ID, sh.UserID, sh.StartedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &sh, nil
+}
+
+func (s *Store) FinishShift(ctx context.Context, shiftID, stoppedAt string, totalMinutes int, note string) error {
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE master_shifts SET stopped_at = ?, total_minutes = ?, note = ? WHERE id = ?
+	`, stoppedAt, totalMinutes, note, shiftID)
+	return err
+}
+
+func (s *Store) RecordShiftActivity(ctx context.Context, shiftID, componentBlagoID string) error {
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO master_shift_activity (shift_id, component_blago_id, events_count, last_event_at)
+		VALUES (?, ?, 1, ?)
+		ON CONFLICT(shift_id, component_blago_id) DO UPDATE SET
+			events_count = master_shift_activity.events_count + 1,
+			last_event_at = excluded.last_event_at
+	`, shiftID, componentBlagoID, now)
+	return err
+}
+
+func (s *Store) ListShiftActivity(ctx context.Context, shiftID string) ([]ShiftActivityItem, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT component_blago_id, events_count, last_event_at
+		FROM master_shift_activity
+		WHERE shift_id = ?
+		ORDER BY events_count DESC, last_event_at DESC
+	`, shiftID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ShiftActivityItem, 0)
+	for rows.Next() {
+		var item ShiftActivityItem
+		if err := rows.Scan(&item.ComponentBlagoID, &item.EventsCount, &item.LastEventAt); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }

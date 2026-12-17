@@ -96,10 +96,35 @@ type MasterTimeSummary struct {
 }
 
 type GlobalActiveTimer struct {
-	ActiveLog      *MasterTimeLog `json:"active_log"`
-	ComponentTitle string         `json:"component_title,omitempty"`
-	ProjectBlagoID string         `json:"project_blago_id,omitempty"`
-	ProjectTitle   string         `json:"project_title,omitempty"`
+	ActiveLog      *MasterTimeLog      `json:"active_log,omitempty"`
+	ActiveShift    *MasterShift        `json:"active_shift,omitempty"`
+	Activities     []ShiftActivityItem `json:"activities,omitempty"`
+	ComponentTitle string              `json:"component_title,omitempty"`
+	ProjectBlagoID string              `json:"project_blago_id,omitempty"`
+	ProjectTitle   string              `json:"project_title,omitempty"`
+}
+
+type MasterShift struct {
+	ID           string `json:"id"`
+	UserID       string `json:"user_id"`
+	StartedAt    string `json:"started_at"`
+	StoppedAt    string `json:"stopped_at,omitempty"`
+	TotalMinutes int    `json:"total_minutes"`
+	Note         string `json:"note,omitempty"`
+}
+
+type ShiftActivityItem struct {
+	ComponentBlagoID string `json:"component_blago_id"`
+	ComponentTitle   string `json:"component_title,omitempty"`
+	EventsCount      int    `json:"events_count"`
+	Minutes          int    `json:"minutes,omitempty"`
+	LastEventAt      string `json:"last_event_at,omitempty"`
+}
+
+type ShiftStopResult struct {
+	Shift        *MasterShift        `json:"shift"`
+	TotalMinutes int                 `json:"total_minutes"`
+	Allocations  []ShiftActivityItem `json:"allocations"`
 }
 
 type ChatMessageFile struct {

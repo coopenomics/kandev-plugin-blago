@@ -370,6 +370,13 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 
 	case "blago.time.start":
 		compID := firstString(body, "component_id")
+		if compID == "" || compID == "__global__" {
+			res, err := p.StartGlobalShift(ctx, actorID)
+			if err != nil {
+				return jsonError(400, err.Error()), nil
+			}
+			return jsonOK(res), nil
+		}
 		res, err := p.StartMasterTimer(ctx, actorID, compID)
 		if err != nil {
 			return jsonError(400, err.Error()), nil
@@ -379,6 +386,13 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 	case "blago.time.stop":
 		compID := firstString(body, "component_id")
 		note := firstString(body, "note")
+		if compID == "" || compID == "__global__" {
+			res, err := p.StopGlobalShift(ctx, actorID, note)
+			if err != nil {
+				return jsonError(400, err.Error()), nil
+			}
+			return jsonOK(res), nil
+		}
 		res, err := p.StopMasterTimer(ctx, actorID, compID, note)
 		if err != nil {
 			return jsonError(400, err.Error()), nil

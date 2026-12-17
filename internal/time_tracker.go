@@ -12,19 +12,181 @@ import (
 )
 
 func (p *BlagoPlugin) GetGlobalActiveTimer(ctx context.Context, userID string) (*GlobalActiveTimer, error) {
-	active, err := p.store.GetActiveMasterTimeLog(ctx, "")
-	if err != nil || active == nil {
-		return &GlobalActiveTimer{}, err
+	res := &GlobalActiveTimer{}
+	if sh, err := p.store.GetActiveShift(ctx, userID); err == nil && sh != nil {
+		res.ActiveShift = sh
+		acts, _ := p.store.ListShiftActivity(ctx, sh.ID)
+		for i := range acts {
+			if comp, cerr := p.store.GetComponent(ctx, acts[i].ComponentBlagoID); cerr == nil && comp != nil {
+				acts[i].ComponentTitle = comp.Title
+			}
+		}
+		res.Activities = acts
 	}
-	res := &GlobalActiveTimer{ActiveLog: active}
-	if comp, err := p.store.GetComponent(ctx, active.ComponentBlagoID); err == nil && comp != nil {
-		res.ComponentTitle = comp.Title
-		res.ProjectBlagoID = comp.ProjectBlagoID
-		if proj, err := p.store.GetProject(ctx, comp.ProjectBlagoID); err == nil && proj != nil {
-			res.ProjectTitle = proj.Title
+	if active, err := p.store.GetActiveMasterTimeLog(ctx, ""); err == nil && active != nil {
+		res.ActiveLog = active
+		if comp, err := p.store.GetComponent(ctx, active.ComponentBlagoID); err == nil && comp != nil {
+			res.ComponentTitle = comp.Title
+			res.ProjectBlagoID = comp.ProjectBlagoID
+			if proj, err := p.store.GetProject(ctx, comp.ProjectBlagoID); err == nil && proj != nil {
+				res.ProjectTitle = proj.Title
+			}
 		}
 	}
 	return res, nil
+}
+
+func (p *BlagoPlugin) StartGlobalShift(ctx context.Context, userID string) (*GlobalActiveTimer, error) {
+	if existing, _ := p.store.GetActiveShift(ctx, userID); existing != nil {
+		return p.GetGlobalActiveTimer(ctx, userID)
+	}
+	_, err := p.store.CreateShift(ctx, MasterShift{
+		ID:        fmt.Sprintf("sh-%d", time.Now().UnixNano()),
+		UserID:    userID,
+		StartedAt: time.Now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return p.GetGlobalActiveTimer(ctx, userID)
+}
+
+func (p *BlagoPlugin) RecordGlobalShiftActivity(ctx context.Context, componentBlagoID string) {
+	if strings.TrimSpace(componentBlagoID) == "" {
+		return
+	}
+	sh, err := p.store.GetActiveShift(ctx, "")
+	if err != nil || sh == nil {
+		return
+	}
+	_ = p.store.RecordShiftActivity(ctx, sh.ID, componentBlagoID)
+}
+
+func (p *BlagoPlugin) StopGlobalShift(ctx context.Context, userID, note string) (*ShiftStopResult, error) {
+	sh, err := p.store.GetActiveShift(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if sh == nil {
+		return &ShiftStopResult{Allocations: []ShiftActivityItem{}}, nil
+	}
+	now := time.Now().UTC()
+	totalMinutes := 1
+	if start, perr := time.Parse(time.RFC3339, sh.StartedAt); perr == nil {
+		if m := int(math.Round(now.Sub(start).Minutes())); m > 0 {
+			totalMinutes = m
+		}
+	}
+	acts, err := p.store.ListShiftActivity(ctx, sh.ID)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.store.FinishShift(ctx, sh.ID, now.Format(time.RFC3339), totalMinutes, note); err != nil {
+		return nil, err
+	}
+	sh.StoppedAt = now.Format(time.RFC3339)
+	sh.TotalMinutes = totalMinutes
+	sh.Note = note
+
+	if len(acts) == 0 {
+		return &ShiftStopResult{
+			Shift:        sh,
+			TotalMinutes: totalMinutes,
+			Allocations:  []ShiftActivityItem{},
+		}, nil
+	}
+
+	// Proportional distribution with largest remainder (minimum 1 min if enough total minutes)
+	totalEvents := 0
+	for _, a := range acts {
+		if a.EventsCount > 0 {
+			totalEvents += a.EventsCount
+		}
+	}
+	if totalEvents == 0 {
+		totalEvents = len(acts)
+	}
+	allocated := 0
+	type remItem struct {
+		idx int
+		rem float64
+	}
+	rems := make([]remItem, len(acts))
+	for i := range acts {
+		exact := float64(totalMinutes) * float64(acts[i].EventsCount) / float64(totalEvents)
+		mins := int(math.Floor(exact))
+		if mins == 0 && totalMinutes >= len(acts) {
+			mins = 1
+		}
+		acts[i].Minutes = mins
+		allocated += mins
+		rems[i] = remItem{idx: i, rem: exact - float64(mins)}
+	}
+	// Adjust remainder so sum(minutes) == totalMinutes
+	for allocated < totalMinutes {
+		best := 0
+		for i := 1; i < len(rems); i++ {
+			if rems[i].rem > rems[best].rem {
+				best = i
+			}
+		}
+		acts[rems[best].idx].Minutes++
+		rems[best].rem = -1
+		allocated++
+	}
+	for allocated > totalMinutes {
+		best := -1
+		for i := range acts {
+			if acts[i].Minutes > 1 && (best == -1 || acts[i].Minutes > acts[best].Minutes) {
+				best = i
+			}
+		}
+		if best == -1 {
+			break
+		}
+		acts[best].Minutes--
+		allocated--
+	}
+
+	nowStr := now.Format(time.RFC3339)
+	allocNote := strings.TrimSpace(note)
+	if allocNote == "" {
+		allocNote = fmt.Sprintf("Смена Мастера (распределено пропорционально из %d мин)", totalMinutes)
+	}
+	for i := range acts {
+		comp, _ := p.store.GetComponent(ctx, acts[i].ComponentBlagoID)
+		if comp != nil {
+			acts[i].ComponentTitle = comp.Title
+		}
+		if acts[i].Minutes <= 0 {
+			continue
+		}
+		logID := fmt.Sprintf("mt-%d-%d", time.Now().UnixNano(), i)
+		issueID := ""
+		if comp != nil {
+			issueID = comp.MasterTimeIssueID
+		}
+		_, cerr := p.store.CreateMasterTimeLog(ctx, MasterTimeLog{
+			ID:               logID,
+			ComponentBlagoID: acts[i].ComponentBlagoID,
+			UserID:           userID,
+			BlagoIssueID:     issueID,
+			StartedAt:        sh.StartedAt,
+			StoppedAt:        nowStr,
+			Minutes:          acts[i].Minutes,
+			Note:             allocNote,
+			SyncedToBlago:    false,
+		})
+		if cerr == nil {
+			go p.pushMasterTimeAsync(userID, acts[i].ComponentBlagoID, logID, acts[i].Minutes, allocNote)
+		}
+	}
+
+	return &ShiftStopResult{
+		Shift:        sh,
+		TotalMinutes: totalMinutes,
+		Allocations:  acts,
+	}, nil
 }
 
 func (p *BlagoPlugin) GetMasterTimeSummary(ctx context.Context, componentID string) (*MasterTimeSummary, error) {

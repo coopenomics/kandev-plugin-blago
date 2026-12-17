@@ -132,6 +132,7 @@ func (p *BlagoPlugin) OpenOrCreateComponentTask(ctx context.Context, userID, wor
 		BlagoID: comp.BlagoID,
 		TaskID:  created.ID,
 	})
+	p.RecordGlobalShiftActivity(ctx, comp.BlagoID)
 
 	createdSubs := 0
 	if req.SyncSubtasks {
@@ -425,6 +426,7 @@ func (p *BlagoPlugin) createSubtaskForIssue(
 		TaskID:   created.ID,
 		ParentID: parentTaskID,
 	})
+	p.RecordGlobalShiftActivity(ctx, comp.BlagoID)
 	return created, nil
 }
 
@@ -677,15 +679,27 @@ func (p *BlagoPlugin) HandleTaskEvent(ctx context.Context, ev *pluginsdk.Event) 
 	if taskID == "" {
 		return nil
 	}
-	// Try auto-titling component launch tasks once the first user message exists
-	if ct, cerr := p.store.GetComponentTaskByTaskID(ctx, taskID); cerr == nil && ct != nil && p.Host() != nil {
-		if comp, _ := p.store.GetComponent(ctx, ct.ComponentBlagoID); comp != nil {
-			if t, gerr := p.Host().Tasks().Get(ctx, taskID); gerr == nil && t != nil {
-				_ = p.maybeAutoTitleComponentTask(ctx, comp, t)
+	// Record activity for global Master shift and try auto-titling component launch tasks
+	if ct, cerr := p.store.GetComponentTaskByTaskID(ctx, taskID); cerr == nil && ct != nil {
+		p.RecordGlobalShiftActivity(ctx, ct.ComponentBlagoID)
+		if p.Host() != nil {
+			if comp, _ := p.store.GetComponent(ctx, ct.ComponentBlagoID); comp != nil {
+				if t, gerr := p.Host().Tasks().Get(ctx, taskID); gerr == nil && t != nil {
+					_ = p.maybeAutoTitleComponentTask(ctx, comp, t)
+				}
 			}
 		}
 	}
 	link, err := p.store.GetTaskLinkByTaskID(ctx, taskID)
+	if err == nil && link != nil {
+		if link.Kind == "component" {
+			p.RecordGlobalShiftActivity(ctx, link.BlagoID)
+		} else if link.Kind == "issue" && link.ParentID != "" {
+			if parentCT, _ := p.store.GetComponentTaskByTaskID(ctx, link.ParentID); parentCT != nil {
+				p.RecordGlobalShiftActivity(ctx, parentCT.ComponentBlagoID)
+			}
+		}
+	}
 	if err != nil || link == nil || link.Kind != "issue" {
 		return nil
 	}

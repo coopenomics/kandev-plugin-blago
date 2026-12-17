@@ -415,8 +415,40 @@
           return () => { clearInterval(id); clearInterval(tId); };
         }, [refresh]);
 
+        const startGlobalShift = async (e) => {
+          e.stopPropagation();
+          try {
+            const res = await callAction("blago.time.start", { component_id: "__global__" });
+            setActiveTimer(res);
+            host.toast.success("Таймер смены запущен — время распределится автоматически");
+          } catch (err) {
+            host.toast.error(err.message || "Не удалось запустить таймер");
+          }
+        };
+
         const stopActive = async (e) => {
           e.stopPropagation();
+          if (activeTimer && activeTimer.active_shift) {
+            try {
+              const res = await callAction("blago.time.stop", {
+                component_id: "__global__",
+                note: "",
+              });
+              const allocs = (res && res.allocations) || [];
+              if (allocs.length === 0) {
+                host.toast.info(`Смена остановлена (${res.total_minutes || 0} мин): активности по компонентам не было, время не списано`);
+              } else {
+                const summary = allocs
+                  .map((a) => `#${a.component_blago_id} (${a.minutes}м)`)
+                  .join(", ");
+                host.toast.success(`Смена ${res.total_minutes} мин распределена: ${summary}`);
+              }
+              refresh();
+            } catch (err) {
+              host.toast.error(err.message || "Не удалось остановить смену");
+            }
+            return;
+          }
           if (!activeTimer || !activeTimer.active_log) return;
           try {
             await callAction("blago.time.stop", {
@@ -430,21 +462,38 @@
           }
         };
 
+        const shift = activeTimer && activeTimer.active_shift;
+        const shiftActs = (activeTimer && activeTimer.activities) || [];
+        const shiftTooltip = shiftActs.length > 0
+          ? "Затронуты в смене: " + shiftActs.map((a) => `#${a.component_blago_id} ${a.component_title || ""} (${a.events_count})`).join(", ") + ". Нажмите, чтобы остановить и распределить."
+          : "Таймер смены идёт. Нажмите, чтобы остановить.";
+
         return h(
           "div",
           { className: "kpb-row", style: { gap: "0.35rem" } },
-          activeTimer && activeTimer.active_log
+          shift
             ? h(
                 "button",
                 {
                   type: "button",
                   className: "kpb-chip kpb-chip-timer",
-                  title: "Активный таймер Мастера. Нажмите, чтобы остановить.",
+                  title: shiftTooltip,
                   onClick: stopActive,
                 },
-                `⏱ ${elapsedMinutes(activeTimer.active_log.started_at)} мин · ${activeTimer.component_title || "#" + activeTimer.active_log.component_blago_id} · Стоп`
+                `■ Стоп · ${elapsedMinutes(shift.started_at)}м${shiftActs.length > 0 ? ` (${shiftActs.length} комп.)` : ""}`
               )
-            : null,
+            : me && me.linked
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "kpb-chip",
+                    title: "Запустить единый таймер Мастера (время распределится пропорционально активности)",
+                    onClick: startGlobalShift,
+                  },
+                  "▶ Старт"
+                )
+              : null,
           h(
             "button",
             {
@@ -994,11 +1043,8 @@
                     h(
                       "div",
                       { className: "kpb-row" },
-                      // Master timer controls
+                      // Master time summary + manual adjustment (global timer is in top bar)
                       h("span", { className: "kpb-badge" }, `Мастер: ${(timeSummary && timeSummary.total_minutes) || 0} мин`),
-                      activeLog
-                        ? h("button", { className: "kpb-btn kpb-btn-sm", onClick: handleTimerStop }, `■ Стоп (${elapsedMinutes(activeLog.started_at)}м)`)
-                        : h("button", { className: "kpb-btn kpb-btn-sm", onClick: handleTimerStart }, "▶ Старт"),
                       h("button", { className: "kpb-btn kpb-btn-sm", onClick: () => setTimeModal(true) }, "+ Время"),
                       // Primary Component -> Native Task CTA (show quick open only when exactly 1 active launch)
                       compTasks.length === 1
