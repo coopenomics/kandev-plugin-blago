@@ -15,10 +15,13 @@ runtime:
 
 capabilities:
   user_state: true
+  agent_invoke: true
   events:
     - "task.*"
+    - "session.*"
   api_read:
     - "tasks"
+    - "messages"
     - "workspaces"
     - "workflows"
     - "repositories"

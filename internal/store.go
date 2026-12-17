@@ -683,3 +683,18 @@ func (s *Store) ListComponentTasks(ctx context.Context, componentBlagoID string)
 	}
 	return out, rows.Err()
 }
+
+func (s *Store) GetComponentTaskByTaskID(ctx context.Context, taskID string) (*ComponentTask, error) {
+	var ct ComponentTask
+	err := s.db.QueryRowContext(ctx, `
+		SELECT task_id, component_blago_id, title, workflow_id, created_at
+		FROM component_tasks WHERE task_id = ?
+	`, taskID).Scan(&ct.TaskID, &ct.ComponentBlagoID, &ct.Title, &ct.WorkflowID, &ct.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &ct, nil
+}

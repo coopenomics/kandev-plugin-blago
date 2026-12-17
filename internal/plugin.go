@@ -108,7 +108,7 @@ func (p *BlagoPlugin) OnEvent(ctx context.Context, e *pluginsdk.Event) error {
 	if e == nil {
 		return nil
 	}
-	if strings.HasPrefix(e.EventType, "task.") {
+	if strings.HasPrefix(e.EventType, "task.") || strings.HasPrefix(e.EventType, "session.") {
 		return p.HandleTaskEvent(ctx, e)
 	}
 	return nil

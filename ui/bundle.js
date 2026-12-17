@@ -692,7 +692,7 @@
           const wfs = catalog.workflows || [];
           const fastWf = wfs.find((w) => (w.Name || w.name || "").toLowerCase().includes("быстрая")) || wfs[0];
           setWfId(fastWf ? (fastWf.ID || fastWf.id) : "");
-          setLaunchTitle(compData.component.title || "");
+          setLaunchTitle("");
           const profs = catalog.agent_profiles || [];
           const defProf = profs.find((p) => (p.Name || p.name || "").toLowerCase().includes("оркестратор"))
             || profs.find((p) => (p.Name || p.name || "").toLowerCase().includes("gemini 4 neon"))
@@ -1043,7 +1043,7 @@
                                       { className: "kpb-row" },
                                       h("strong", { style: { fontSize: "0.8125rem" } }, ct.title),
                                       ct.workflow_name ? h("span", { className: "kpb-badge" }, ct.workflow_name) : null,
-                                      ct.state ? h("span", { className: "kpb-badge kpb-badge-ok" }, ct.state) : null
+                                      (ct.step_name || ct.state) ? h("span", { className: "kpb-badge kpb-badge-ok" }, ct.step_name || ct.state) : null
                                     ),
                                     h("button", { className: "kpb-btn kpb-btn-sm", onClick: () => host.navigate(`/tasks/${ct.task_id}`) }, "Открыть →")
                                   )
@@ -1259,8 +1259,8 @@
                   h(
                     "label",
                     { style: { display: "flex", flexDirection: "column", gap: "0.25rem" } },
-                    h("span", { style: { fontSize: "0.75rem", color: "var(--muted-foreground)" } }, "Название запуска (релиз или доработка)"),
-                    h("input", { className: "kpb-input", value: launchTitle, onChange: (e) => setLaunchTitle(e.target.value), placeholder: "Например: Быстрый фикс оплаты" })
+                    h("span", { style: { fontSize: "0.75rem", color: "var(--muted-foreground)" } }, "Название запуска (необязательно)"),
+                    h("input", { className: "kpb-input", value: launchTitle, onChange: (e) => setLaunchTitle(e.target.value), placeholder: "Оставь пустым — назовётся по первому сообщению" })
                   ),
                   h(
                     "label",

@@ -242,6 +242,7 @@ func (p *BlagoPlugin) listHydratedComponentTasks(ctx context.Context, workspaceI
 	}
 
 	wfNames := map[string]string{}
+	stepNames := map[string]string{}
 	host := p.Host()
 	if host != nil && workspaceID != "" {
 		if wfs, _, werr := host.Workflows().List(ctx, workspaceID, pluginsdk.Page{Limit: 100}); werr == nil {
@@ -252,11 +253,16 @@ func (p *BlagoPlugin) listHydratedComponentTasks(ctx context.Context, workspaceI
 	}
 
 	out := make([]ComponentTask, 0, len(stored))
+	loadedWfSteps := map[string]bool{}
 	for _, ct := range stored {
 		if host != nil {
 			t, gerr := host.Tasks().Get(ctx, ct.TaskID)
 			if gerr != nil || t == nil {
 				continue
+			}
+			// Auto-title generic component tasks from first user message if possible
+			if updatedTitle := p.maybeAutoTitleComponentTask(ctx, comp, t); updatedTitle != "" {
+				t.Title = updatedTitle
 			}
 			ct.Title = t.Title
 			ct.WorkflowID = t.WorkflowID
@@ -265,6 +271,17 @@ func (p *BlagoPlugin) listHydratedComponentTasks(ctx context.Context, workspaceI
 			if ct.CreatedAt == "" {
 				ct.CreatedAt = t.CreatedAt
 			}
+			if t.WorkflowID != "" && t.WorkflowStepID != "" && !loadedWfSteps[t.WorkflowID] {
+				loadedWfSteps[t.WorkflowID] = true
+				if steps, serr := host.Workflows().ListSteps(ctx, t.WorkflowID); serr == nil {
+					for _, s := range steps {
+						stepNames[s.ID] = s.Name
+					}
+				}
+			}
+			if sname, ok := stepNames[t.WorkflowStepID]; ok {
+				ct.StepName = sname
+			}
 		}
 		if name, ok := wfNames[ct.WorkflowID]; ok {
 			ct.WorkflowName = name
@@ -272,6 +289,89 @@ func (p *BlagoPlugin) listHydratedComponentTasks(ctx context.Context, workspaceI
 		out = append(out, ct)
 	}
 	return out, nil
+}
+
+func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Component, t *pluginsdk.Task) string {
+	host := p.Host()
+	if host == nil || comp == nil || t == nil || t.ArchivedAt != nil {
+		return ""
+	}
+	defaultTitle := fmt.Sprintf("[#%s] %s", comp.BlagoID, comp.Title)
+	if strings.TrimSpace(t.Title) != defaultTitle {
+		return ""
+	}
+	msgs, _, err := host.Messages().List(ctx, pluginsdk.MessageFilter{
+		TaskIDs: []string{t.ID},
+	}, pluginsdk.Page{Limit: 15})
+	if err != nil || len(msgs) == 0 {
+		return ""
+	}
+	var firstUserMsg string
+	for _, m := range msgs {
+		if m.AuthorType != "user" {
+			continue
+		}
+		txt := strings.TrimSpace(m.Content)
+		if txt == "" || strings.HasPrefix(m.Source, "plugin:") {
+			continue
+		}
+		// Skip auto-injected workflow step prompts
+		if strings.HasPrefix(txt, "Реализуй задачу, создай Pull Request") || strings.HasPrefix(txt, "Выполни этап ") {
+			continue
+		}
+		firstUserMsg = txt
+		break
+	}
+	if firstUserMsg == "" {
+		return ""
+	}
+
+	shortTitle := ""
+	prompt := fmt.Sprintf(
+		"Сформулируй очень короткий заголовок задачи на русском языке (4-7 слов, без кавычек, без точки в конце, без префиксов и номеров) по этому сообщению пользователя:\n\n%s",
+		truncateRunes(firstUserMsg, 600),
+	)
+	if resp, uerr := host.InvokeUtilityAgent(ctx, prompt); uerr == nil {
+		shortTitle = cleanGeneratedTitle(resp)
+	}
+	if shortTitle == "" {
+		shortTitle = cleanGeneratedTitle(truncateRunes(firstUserMsg, 64))
+	}
+	if shortTitle == "" {
+		return ""
+	}
+	newTitle := fmt.Sprintf("[#%s] %s", comp.BlagoID, shortTitle)
+	if _, uerr := host.Tasks().Update(ctx, pluginsdk.UpdateTaskInput{
+		ID:    t.ID,
+		Title: &newTitle,
+	}); uerr != nil {
+		return ""
+	}
+	_ = p.store.AddComponentTask(ctx, ComponentTask{
+		TaskID:           t.ID,
+		ComponentBlagoID: comp.BlagoID,
+		Title:            newTitle,
+		WorkflowID:       t.WorkflowID,
+	})
+	return newTitle
+}
+
+func truncateRunes(s string, max int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= max {
+		return string(r)
+	}
+	return string(r[:max])
+}
+
+func cleanGeneratedTitle(s string) string {
+	s = strings.TrimSpace(s)
+	if idx := strings.IndexAny(s, "\r\n"); idx >= 0 {
+		s = s[:idx]
+	}
+	s = strings.Trim(s, `"'«»`+"`*#.- ")
+	s = strings.Join(strings.Fields(s), " ")
+	return truncateRunes(s, 72)
 }
 
 func (p *BlagoPlugin) createSubtaskForIssue(
@@ -576,6 +676,14 @@ func (p *BlagoPlugin) HandleTaskEvent(ctx context.Context, ev *pluginsdk.Event) 
 	}
 	if taskID == "" {
 		return nil
+	}
+	// Try auto-titling component launch tasks once the first user message exists
+	if ct, cerr := p.store.GetComponentTaskByTaskID(ctx, taskID); cerr == nil && ct != nil && p.Host() != nil {
+		if comp, _ := p.store.GetComponent(ctx, ct.ComponentBlagoID); comp != nil {
+			if t, gerr := p.Host().Tasks().Get(ctx, taskID); gerr == nil && t != nil {
+				_ = p.maybeAutoTitleComponentTask(ctx, comp, t)
+			}
+		}
 	}
 	link, err := p.store.GetTaskLinkByTaskID(ctx, taskID)
 	if err != nil || link == nil || link.Kind != "issue" {

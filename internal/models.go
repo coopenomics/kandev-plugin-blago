@@ -130,6 +130,7 @@ type ComponentTask struct {
 	Title            string `json:"title"`
 	WorkflowID       string `json:"workflow_id"`
 	WorkflowName     string `json:"workflow_name,omitempty"`
+	StepName         string `json:"step_name,omitempty"`
 	State            string `json:"state,omitempty"`
 	Archived         bool   `json:"archived,omitempty"`
 	CreatedAt        string `json:"created_at"`
