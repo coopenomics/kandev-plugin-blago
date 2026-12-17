@@ -303,6 +303,7 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 	}
 	msgs, _, err := host.Messages().List(ctx, pluginsdk.MessageFilter{
 		TaskIDs: []string{t.ID},
+		Types:   []string{"message"},
 	}, pluginsdk.Page{Limit: 15})
 	if err != nil || len(msgs) == 0 {
 		return ""
@@ -312,12 +313,14 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 		if m.AuthorType != "user" {
 			continue
 		}
-		txt := strings.TrimSpace(m.Content)
+		txt := stripKandevSystemTags(m.Content)
 		if txt == "" || strings.HasPrefix(m.Source, "plugin:") {
 			continue
 		}
 		// Skip auto-injected workflow step prompts
-		if strings.HasPrefix(txt, "Реализуй задачу, создай Pull Request") || strings.HasPrefix(txt, "Выполни этап ") {
+		if strings.HasPrefix(txt, "Реализуй задачу, создай Pull Request") ||
+			strings.HasPrefix(txt, "Выполни этап ") ||
+			strings.HasPrefix(txt, "Выполни задачу по строгому порядку") {
 			continue
 		}
 		firstUserMsg = txt
@@ -332,7 +335,10 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 		"Сформулируй очень короткий заголовок задачи на русском языке (4-7 слов, без кавычек, без точки в конце, без префиксов и номеров) по этому сообщению пользователя:\n\n%s",
 		truncateRunes(firstUserMsg, 600),
 	)
-	if resp, uerr := host.InvokeUtilityAgent(ctx, prompt); uerr == nil {
+	uCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	resp, uerr := host.InvokeUtilityAgent(uCtx, prompt)
+	cancel()
+	if uerr == nil {
 		shortTitle = cleanGeneratedTitle(resp)
 	}
 	if shortTitle == "" {
@@ -355,6 +361,12 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 		WorkflowID:       t.WorkflowID,
 	})
 	return newTitle
+}
+
+var kandevSystemTagRE = regexp.MustCompile(`(?s)<kandev-system>.*?</kandev-system>`)
+
+func stripKandevSystemTags(s string) string {
+	return strings.TrimSpace(kandevSystemTagRE.ReplaceAllString(s, ""))
 }
 
 func truncateRunes(s string, max int) string {
