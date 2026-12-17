@@ -20,21 +20,20 @@ func (p *BlagoPlugin) resolveProjectDirForUser(ctx context.Context, userID, proj
 		return "", fmt.Errorf("проект #%s не найден", projectID)
 	}
 	if proj.Slug != "" {
-		candidate := filepath.Join(acct.BlagoDir, "projects", proj.Slug)
+		candidate := filepath.Join(acct.BlagoDir, proj.Slug)
 		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
 			return candidate, nil
 		}
 	}
-	projectsRoot := filepath.Join(acct.BlagoDir, "projects")
-	entries, err := os.ReadDir(projectsRoot)
+	entries, err := os.ReadDir(acct.BlagoDir)
 	if err != nil {
 		return "", err
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || entry.Name() == "rooms" {
 			continue
 		}
-		dir := filepath.Join(projectsRoot, entry.Name())
+		dir := filepath.Join(acct.BlagoDir, entry.Name())
 		raw, rerr := os.ReadFile(filepath.Join(dir, "project.md"))
 		if rerr != nil {
 			continue

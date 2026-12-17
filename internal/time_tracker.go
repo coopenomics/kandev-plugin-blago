@@ -194,8 +194,14 @@ func (p *BlagoPlugin) pushMasterTimeAsync(userID, componentID, logID string, min
 
 func findIssueFile(blagoDir, issueID string) string {
 	var found string
-	_ = filepath.WalkDir(filepath.Join(blagoDir, "projects"), func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".md") {
+	_ = filepath.WalkDir(blagoDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() && (strings.HasPrefix(d.Name(), ".") || d.Name() == "rooms") {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".md") {
 			return nil
 		}
 		if !strings.Contains(path, string(filepath.Separator)+"issues"+string(filepath.Separator)) {
