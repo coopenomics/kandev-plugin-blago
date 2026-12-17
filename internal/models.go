@@ -117,9 +117,20 @@ type MeetingEntry struct {
 }
 
 type TaskLink struct {
-	Kind       string `json:"kind"` // "component" | "issue"
-	BlagoID    string `json:"blago_id"`
-	TaskID     string `json:"task_id"`
-	ParentID   string `json:"parent_id,omitempty"`
-	UpdatedAt  string `json:"updated_at"`
+	Kind      string `json:"kind"` // "component" | "issue"
+	BlagoID   string `json:"blago_id"`
+	TaskID    string `json:"task_id"`
+	ParentID  string `json:"parent_id,omitempty"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+type ComponentTask struct {
+	TaskID           string `json:"task_id"`
+	ComponentBlagoID string `json:"component_blago_id"`
+	Title            string `json:"title"`
+	WorkflowID       string `json:"workflow_id"`
+	WorkflowName     string `json:"workflow_name,omitempty"`
+	State            string `json:"state,omitempty"`
+	Archived         bool   `json:"archived,omitempty"`
+	CreatedAt        string `json:"created_at"`
 }

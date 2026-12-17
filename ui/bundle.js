@@ -486,12 +486,16 @@
 
         // Open component task modal
         const [openModal, setOpenModal] = useState(false);
+        const [launchTitle, setLaunchTitle] = useState("");
         const [wfId, setWfId] = useState("");
         const [selRepos, setSelRepos] = useState([]);
         const [agentProfId, setAgentProfId] = useState("");
         const [syncSubs, setSyncSubs] = useState(false);
         const [startAgent, setStartAgent] = useState(false);
         const [openBusy, setOpenBusy] = useState(false);
+
+        // Pick parent task modal when launching an issue with 2+ active component tasks
+        const [pickParentIssueId, setPickParentIssueId] = useState("");
 
         // Manual time modal
         const [timeModal, setTimeModal] = useState(false);
@@ -653,8 +657,9 @@
         const openWorkModal = () => {
           if (!compData || !compData.component) return;
           const wfs = catalog.workflows || [];
-          const fullWf = wfs.find((w) => (w.Name || w.name || "").toLowerCase().includes("полный релиз")) || wfs[0];
-          setWfId(fullWf ? (fullWf.ID || fullWf.id) : "");
+          const fastWf = wfs.find((w) => (w.Name || w.name || "").toLowerCase().includes("быстрая")) || wfs[0];
+          setWfId(fastWf ? (fastWf.ID || fastWf.id) : "");
+          setLaunchTitle(compData.component.title || "");
           const profs = catalog.agent_profiles || [];
           const defProf = profs.find((p) => (p.Name || p.name || "").toLowerCase().includes("оркестратор"))
             || profs.find((p) => (p.Name || p.name || "").toLowerCase().includes("gemini 4 neon"))
@@ -674,6 +679,7 @@
           try {
             const res = await callAction("blago.component.open_task", {
               component_id: compData.component.blago_id,
+              title: launchTitle.trim(),
               workflow_id: wfId,
               agent_profile_id: agentProfId,
               repo_ids: selRepos,
@@ -683,9 +689,7 @@
             setOpenModal(false);
             const taskId = res.task && (res.task.ID || res.task.id);
             host.toast.success(
-              res.created
-                ? `Задача создана${res.subtasks_created ? ` (+${res.subtasks_created} подзадач)` : ""}`
-                : "Открываем задачу компонента"
+              `Запуск создан${res.subtasks_created ? ` (+${res.subtasks_created} подзадач)` : ""}`
             );
             if (taskId) {
               host.navigate(`/tasks/${taskId}`);
@@ -693,18 +697,20 @@
               loadComponent(compData.component.blago_id);
             }
           } catch (err) {
-            host.toast.error(err.message || "Не удалось создать задачу");
+            host.toast.error(err.message || "Не удалось создать запуск");
           } finally {
             setOpenBusy(false);
           }
         };
 
-        const handleLaunchIssue = async (issueId) => {
+        const launchIssueWithParent = async (issueId, parentTaskId) => {
           try {
             const res = await callAction("blago.issue.launch", {
               issue_id: issueId,
+              parent_task_id: parentTaskId || "",
               start_agent: false,
             });
+            setPickParentIssueId("");
             const taskId = res.task && (res.task.ID || res.task.id);
             if (taskId) {
               host.navigate(`/tasks/${taskId}`);
@@ -714,6 +720,20 @@
           } catch (err) {
             host.toast.error(err.message || "Не удалось открыть подзадачу");
           }
+        };
+
+        const handleLaunchIssue = async (issueId) => {
+          const activeTasks = ((compData && compData.component_tasks) || []).filter((t) => !t.archived);
+          if (activeTasks.length === 0) {
+            host.toast.info("Сначала нажмите «+ Новый запуск», чтобы создать задачу компонента.");
+            openWorkModal();
+            return;
+          }
+          if (activeTasks.length === 1) {
+            await launchIssueWithParent(issueId, activeTasks[0].task_id);
+            return;
+          }
+          setPickParentIssueId(issueId);
         };
 
         const handleIssueStatus = async (issueId, status) => {
@@ -847,6 +867,7 @@
         const comp = compData && compData.component;
         const proj = compData && compData.project;
         const rootTask = compData && compData.root_task;
+        const compTasks = ((compData && compData.component_tasks) || []).filter((t) => !t.archived);
         const issues = (compData && compData.issues) || [];
         const allArtifacts = compData ? [...(compData.artifacts || []), ...(compData.project_artifacts || [])] : [];
         const activeArt = allArtifacts.find((a) => a.id === selArtifactId) || allArtifacts[0] || null;
@@ -946,17 +967,18 @@
                         ? h("button", { className: "kpb-btn kpb-btn-sm", onClick: handleTimerStop }, `■ Стоп (${elapsedMinutes(activeLog.started_at)}м)`)
                         : h("button", { className: "kpb-btn kpb-btn-sm", onClick: handleTimerStart }, "▶ Старт"),
                       h("button", { className: "kpb-btn kpb-btn-sm", onClick: () => setTimeModal(true) }, "+ Время"),
-                      // Primary Component -> Native Task CTA
+                      // Primary Component -> Native Task CTA (always allow new launch)
                       rootTask
                         ? h(
                             "button",
                             {
-                              className: "kpb-btn kpb-btn-primary",
+                              className: "kpb-btn",
                               onClick: () => host.navigate(`/tasks/${rootTask.ID || rootTask.id}`),
                             },
-                            `Открыть задачу компонента (${rootTask.State || rootTask.state || "open"}) →`
+                            `Открыть активную →`
                           )
-                        : h("button", { className: "kpb-btn kpb-btn-primary", onClick: openWorkModal }, "Взять в работу →")
+                        : null,
+                      h("button", { className: "kpb-btn kpb-btn-primary", onClick: openWorkModal }, "+ Новый запуск")
                     )
                   ),
                   h(
@@ -975,6 +997,27 @@
                           { style: { display: "flex", flexDirection: "column", gap: "1rem" } },
                           comp.description
                             ? h("div", { className: "kpb-card kpb-md", dangerouslySetInnerHTML: { __html: renderSimpleMarkdown(comp.description) } })
+                            : null,
+                          compTasks.length > 0
+                            ? h(
+                                "div",
+                                { className: "kpb-card", style: { padding: "0.75rem 1rem", display: "flex", flexDirection: "column", gap: "0.5rem" } },
+                                h("div", { style: { fontWeight: 600, fontSize: "0.8125rem" } }, `Активные запуски компонента (${compTasks.length})`),
+                                compTasks.map((ct) =>
+                                  h(
+                                    "div",
+                                    { key: ct.task_id, className: "kpb-row", style: { justifyContent: "space-between", padding: "0.35rem 0", borderTop: "1px solid var(--border)" } },
+                                    h(
+                                      "div",
+                                      { className: "kpb-row" },
+                                      h("strong", { style: { fontSize: "0.8125rem" } }, ct.title),
+                                      ct.workflow_name ? h("span", { className: "kpb-badge" }, ct.workflow_name) : null,
+                                      ct.state ? h("span", { className: "kpb-badge kpb-badge-ok" }, ct.state) : null
+                                    ),
+                                    h("button", { className: "kpb-btn kpb-btn-sm", onClick: () => host.navigate(`/tasks/${ct.task_id}`) }, "Открыть →")
+                                  )
+                                )
+                              )
                             : null,
                           h(
                             "div",
@@ -1170,7 +1213,13 @@
                 h(
                   "div",
                   { className: "kpb-modal", onClick: (e) => e.stopPropagation() },
-                  h("h3", { style: { margin: 0 } }, `Взять компонент #${comp && comp.blago_id} в работу`),
+                  h("h3", { style: { margin: 0 } }, `Новый запуск компонента #${comp && comp.blago_id}`),
+                  h(
+                    "label",
+                    { style: { display: "flex", flexDirection: "column", gap: "0.25rem" } },
+                    h("span", { style: { fontSize: "0.75rem", color: "var(--muted-foreground)" } }, "Название запуска (релиз или доработка)"),
+                    h("input", { className: "kpb-input", value: launchTitle, onChange: (e) => setLaunchTitle(e.target.value), placeholder: "Например: Быстрый фикс оплаты" })
+                  ),
                   h(
                     "label",
                     { style: { display: "flex", flexDirection: "column", gap: "0.25rem" } },
@@ -1234,6 +1283,36 @@
                     { className: "kpb-row", style: { justifyContent: "flex-end" } },
                     h("button", { className: "kpb-btn", onClick: () => setOpenModal(false) }, "Отмена"),
                     h("button", { className: "kpb-btn kpb-btn-primary", disabled: openBusy, onClick: submitOpenTask }, openBusy ? "Создание..." : "Создать задачу и открыть")
+                  )
+                )
+              )
+            : null,
+          // Pick parent launch modal (when 2+ active component tasks)
+          pickParentIssueId
+            ? h(
+                "div",
+                { className: "kpb-modal-backdrop", onClick: () => setPickParentIssueId("") },
+                h(
+                  "div",
+                  { className: "kpb-modal", onClick: (e) => e.stopPropagation() },
+                  h("h3", { style: { margin: 0 } }, `Выберите запуск для задачи ${pickParentIssueId}`),
+                  compTasks.map((ct) =>
+                    h(
+                      "button",
+                      {
+                        key: ct.task_id,
+                        className: "kpb-btn",
+                        style: { justifyContent: "space-between", width: "100%" },
+                        onClick: () => launchIssueWithParent(pickParentIssueId, ct.task_id),
+                      },
+                      h("span", null, ct.title),
+                      h("span", { className: "kpb-badge" }, ct.workflow_name || ct.state)
+                    )
+                  ),
+                  h(
+                    "div",
+                    { className: "kpb-row", style: { justifyContent: "flex-end" } },
+                    h("button", { className: "kpb-btn", onClick: () => setPickParentIssueId("") }, "Отмена")
                   )
                 )
               )

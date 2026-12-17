@@ -102,6 +102,15 @@ CREATE TABLE IF NOT EXISTS task_links (
 	PRIMARY KEY (kind, blago_id)
 );
 CREATE INDEX IF NOT EXISTS idx_task_links_task ON task_links(task_id);
+
+CREATE TABLE IF NOT EXISTS component_tasks (
+	task_id TEXT PRIMARY KEY,
+	component_blago_id TEXT NOT NULL,
+	title TEXT NOT NULL DEFAULT '',
+	workflow_id TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_component_tasks_comp ON component_tasks(component_blago_id);
 `
 
 func OpenStore(dataDir string) (*Store, error) {
@@ -637,4 +646,40 @@ func (s *Store) ListIssueLinksMap(ctx context.Context) map[string]string {
 		}
 	}
 	return out
+}
+
+func (s *Store) AddComponentTask(ctx context.Context, ct ComponentTask) error {
+	if ct.CreatedAt == "" {
+		ct.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO component_tasks (task_id, component_blago_id, title, workflow_id, created_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(task_id) DO UPDATE SET
+			title = CASE WHEN excluded.title != '' THEN excluded.title ELSE component_tasks.title END,
+			workflow_id = CASE WHEN excluded.workflow_id != '' THEN excluded.workflow_id ELSE component_tasks.workflow_id END
+	`, ct.TaskID, ct.ComponentBlagoID, ct.Title, ct.WorkflowID, ct.CreatedAt)
+	return err
+}
+
+func (s *Store) ListComponentTasks(ctx context.Context, componentBlagoID string) ([]ComponentTask, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT task_id, component_blago_id, title, workflow_id, created_at
+		FROM component_tasks
+		WHERE component_blago_id = ?
+		ORDER BY created_at DESC
+	`, componentBlagoID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ComponentTask, 0)
+	for rows.Next() {
+		var ct ComponentTask
+		if err := rows.Scan(&ct.TaskID, &ct.ComponentBlagoID, &ct.Title, &ct.WorkflowID, &ct.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, ct)
+	}
+	return out, rows.Err()
 }

@@ -222,10 +222,16 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 		issues := p.getComponentIssues(ctx, actorID, compID)
 		timeSummary, _ := p.GetMasterTimeSummary(ctx, compID)
 
+		compTasks, _ := p.listHydratedComponentTasks(ctx, workspaceID, comp)
 		var rootTask *pluginsdk.Task
-		if comp.RootTaskID != "" && p.Host() != nil {
-			if t, terr := p.Host().Tasks().Get(ctx, comp.RootTaskID); terr == nil {
-				rootTask = t
+		if p.Host() != nil {
+			for _, ct := range compTasks {
+				if !ct.Archived {
+					if t, terr := p.Host().Tasks().Get(ctx, ct.TaskID); terr == nil {
+						rootTask = t
+						break
+					}
+				}
 			}
 		}
 		return jsonOK(map[string]any{
@@ -235,6 +241,7 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 			"project_artifacts":   projArts,
 			"issues":              issues,
 			"root_task":           rootTask,
+			"component_tasks":     compTasks,
 			"master_time_summary": timeSummary,
 		}), nil
 

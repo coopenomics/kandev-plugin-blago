@@ -15,6 +15,7 @@ import (
 
 type OpenComponentTaskRequest struct {
 	ComponentID    string   `json:"component_id"`
+	Title          string   `json:"title"`
 	WorkflowID     string   `json:"workflow_id"`
 	AgentProfileID string   `json:"agent_profile_id"`
 	RepoIDs        []string `json:"repo_ids"`
@@ -30,6 +31,7 @@ type OpenComponentTaskResult struct {
 
 type LaunchIssueSubtaskRequest struct {
 	IssueID        string `json:"issue_id"`
+	ParentTaskID   string `json:"parent_task_id"`
 	WorkflowID     string `json:"workflow_id"`
 	AgentProfileID string `json:"agent_profile_id"`
 	StartAgent     bool   `json:"start_agent"`
@@ -65,21 +67,6 @@ func (p *BlagoPlugin) OpenOrCreateComponentTask(ctx context.Context, userID, wor
 		}
 	}
 
-	// Check if existing linked root task is still alive
-	if comp.RootTaskID != "" {
-		if existing, gerr := host.Tasks().Get(ctx, comp.RootTaskID); gerr == nil && existing != nil && existing.ArchivedAt == nil {
-			createdSubs := 0
-			if req.SyncSubtasks {
-				createdSubs, _ = p.syncComponentSubtasksLocked(ctx, userID, workspaceID, comp, existing.ID, req.AgentProfileID)
-			}
-			return &OpenComponentTaskResult{
-				Task:            existing,
-				Created:         false,
-				SubtasksCreated: createdSubs,
-			}, nil
-		}
-	}
-
 	if len(comp.RepoIDs) == 0 {
 		return nil, errors.New("выберите хотя бы один репозиторий для компонента")
 	}
@@ -104,11 +91,17 @@ func (p *BlagoPlugin) OpenOrCreateComponentTask(ctx context.Context, userID, wor
 	if proj != nil {
 		projTitle = proj.Title
 	}
+	taskTitle := strings.TrimSpace(req.Title)
+	if taskTitle == "" {
+		taskTitle = fmt.Sprintf("[#%s] %s", comp.BlagoID, comp.Title)
+	} else if !strings.Contains(taskTitle, "#"+comp.BlagoID) {
+		taskTitle = fmt.Sprintf("[#%s] %s", comp.BlagoID, taskTitle)
+	}
 	desc := buildComponentTaskDescription(comp, projTitle)
 	input := pluginsdk.CreateTaskInput{
 		WorkspaceID:  workspaceID,
 		WorkflowID:   workflowID,
-		Title:        fmt.Sprintf("[#%s] %s", comp.BlagoID, comp.Title),
+		Title:        taskTitle,
 		Description:  desc,
 		StartAgent:   req.StartAgent,
 		Repositories: repos,
@@ -128,6 +121,12 @@ func (p *BlagoPlugin) OpenOrCreateComponentTask(ctx context.Context, userID, wor
 		return nil, fmt.Errorf("create component task: %w", err)
 	}
 	_ = p.store.UpdateComponentRootTask(ctx, comp.BlagoID, created.ID)
+	_ = p.store.AddComponentTask(ctx, ComponentTask{
+		TaskID:           created.ID,
+		ComponentBlagoID: comp.BlagoID,
+		Title:            created.Title,
+		WorkflowID:       workflowID,
+	})
 	_ = p.store.UpsertTaskLink(ctx, TaskLink{
 		Kind:    "component",
 		BlagoID: comp.BlagoID,
@@ -197,8 +196,22 @@ func (p *BlagoPlugin) LaunchIssueSubtask(ctx context.Context, userID, workspaceI
 	if err != nil || comp == nil {
 		return nil, fmt.Errorf("компонент #%s не найден", target.ComponentID)
 	}
-	if comp.RootTaskID == "" {
-		return nil, errors.New("сначала откройте задачу компонента (нажмите «Взять в работу»)")
+	parentTaskID := strings.TrimSpace(req.ParentTaskID)
+	if parentTaskID == "" {
+		if tasks, _ := p.listHydratedComponentTasks(ctx, workspaceID, comp); len(tasks) > 0 {
+			for _, ct := range tasks {
+				if !ct.Archived {
+					parentTaskID = ct.TaskID
+					break
+				}
+			}
+		}
+	}
+	if parentTaskID == "" {
+		parentTaskID = comp.RootTaskID
+	}
+	if parentTaskID == "" {
+		return nil, errors.New("сначала создайте запуск компонента (нажмите «+ Новый запуск»)")
 	}
 	workflowID := strings.TrimSpace(req.WorkflowID)
 	if workflowID == "" {
@@ -208,7 +221,57 @@ func (p *BlagoPlugin) LaunchIssueSubtask(ctx context.Context, userID, workspaceI
 		}
 		workflowID = wf.ID
 	}
-	return p.createSubtaskForIssue(ctx, workspaceID, comp, comp.RootTaskID, workflowID, req.AgentProfileID, *target, req.StartAgent)
+	return p.createSubtaskForIssue(ctx, workspaceID, comp, parentTaskID, workflowID, req.AgentProfileID, *target, req.StartAgent)
+}
+
+func (p *BlagoPlugin) listHydratedComponentTasks(ctx context.Context, workspaceID string, comp *Component) ([]ComponentTask, error) {
+	stored, err := p.store.ListComponentTasks(ctx, comp.BlagoID)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(stored))
+	for _, ct := range stored {
+		seen[ct.TaskID] = true
+	}
+	if comp.RootTaskID != "" && !seen[comp.RootTaskID] {
+		stored = append([]ComponentTask{{
+			TaskID:           comp.RootTaskID,
+			ComponentBlagoID: comp.BlagoID,
+			Title:            fmt.Sprintf("[#%s] %s", comp.BlagoID, comp.Title),
+		}}, stored...)
+	}
+
+	wfNames := map[string]string{}
+	host := p.Host()
+	if host != nil && workspaceID != "" {
+		if wfs, _, werr := host.Workflows().List(ctx, workspaceID, pluginsdk.Page{Limit: 100}); werr == nil {
+			for _, w := range wfs {
+				wfNames[w.ID] = w.Name
+			}
+		}
+	}
+
+	out := make([]ComponentTask, 0, len(stored))
+	for _, ct := range stored {
+		if host != nil {
+			t, gerr := host.Tasks().Get(ctx, ct.TaskID)
+			if gerr != nil || t == nil {
+				continue
+			}
+			ct.Title = t.Title
+			ct.WorkflowID = t.WorkflowID
+			ct.State = t.State
+			ct.Archived = t.ArchivedAt != nil
+			if ct.CreatedAt == "" {
+				ct.CreatedAt = t.CreatedAt
+			}
+		}
+		if name, ok := wfNames[ct.WorkflowID]; ok {
+			ct.WorkflowName = name
+		}
+		out = append(out, ct)
+	}
+	return out, nil
 }
 
 func (p *BlagoPlugin) createSubtaskForIssue(
