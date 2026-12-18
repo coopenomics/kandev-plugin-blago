@@ -351,7 +351,21 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 		return ""
 	}
 	defaultTitle := truncateTaskTitle(fmt.Sprintf("[#%s] %s", comp.BlagoID, comp.Title))
-	if strings.TrimSpace(t.Title) != defaultTitle {
+	curTitle := strings.TrimSpace(t.Title)
+	isDefault := curTitle == defaultTitle
+
+	existingLink, _ := p.store.GetIssueLinkByTaskID(ctx, t.ID)
+	linkedIssueID := ""
+	if existingLink != nil {
+		linkedIssueID = existingLink.BlagoID
+	}
+
+	wfName := p.resolveWorkflowName(ctx, t.WorkspaceID, t.WorkflowID)
+	isFastDev := !isFullReleaseWorkflowName(wfName)
+	needsIssue := isFastDev && linkedIssueID == ""
+	hasCompPrefix := strings.Contains(curTitle, "[#"+comp.BlagoID+"]")
+	hasIssuePrefix := linkedIssueID == "" || strings.Contains(curTitle, "["+linkedIssueID+"]")
+	if !isDefault && !needsIssue && hasCompPrefix && hasIssuePrefix {
 		return ""
 	}
 
@@ -368,67 +382,75 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 		p.autoTitlingMu.Unlock()
 	}()
 
-	firstUserMsg := extractCleanUserMessage(candidateMsg, t.Description)
-	if firstUserMsg == "" {
-		msgs, _, err := host.Messages().List(ctx, pluginsdk.MessageFilter{
-			TaskIDs: []string{t.ID},
-			Types:   []string{"message"},
-		}, pluginsdk.Page{Limit: 15})
-		if err != nil || len(msgs) == 0 {
+	var shortTitle string
+	var firstUserMsg string
+	if isDefault {
+		firstUserMsg = extractCleanUserMessage(candidateMsg, t.Description)
+		if firstUserMsg == "" {
+			msgs, _, err := host.Messages().List(ctx, pluginsdk.MessageFilter{
+				TaskIDs: []string{t.ID},
+				Types:   []string{"message"},
+			}, pluginsdk.Page{Limit: 15})
+			if err != nil || len(msgs) == 0 {
+				return ""
+			}
+			for _, m := range msgs {
+				if m.AuthorType != "user" || strings.HasPrefix(m.Source, "plugin:") {
+					continue
+				}
+				if cleaned := extractCleanUserMessage(m.Content, t.Description); cleaned != "" {
+					firstUserMsg = cleaned
+					break
+				}
+			}
+		}
+		if firstUserMsg == "" {
 			return ""
 		}
-		for _, m := range msgs {
-			if m.AuthorType != "user" || strings.HasPrefix(m.Source, "plugin:") {
-				continue
-			}
-			if cleaned := extractCleanUserMessage(m.Content, t.Description); cleaned != "" {
-				firstUserMsg = cleaned
-				break
-			}
+		prompt := fmt.Sprintf(
+			"Сформулируй короткий заголовок задачи на русском языке (4-7 слов, с заглавной буквы только первое слово и имена собственные, без кавычек, без точки в конце, без префиксов и номеров) по этому сообщению пользователя:\n\n%s",
+			truncateRunes(firstUserMsg, 600),
+		)
+		uCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		resp, uerr := host.InvokeUtilityAgent(uCtx, prompt)
+		cancel()
+		if uerr == nil {
+			shortTitle = cleanGeneratedTitle(resp)
+		}
+		if shortTitle == "" {
+			shortTitle = cleanGeneratedTitle(truncateRunes(firstUserMsg, 44))
+		}
+	} else {
+		shortTitle = stripTitleBrackets(curTitle, comp.BlagoID, linkedIssueID)
+		if shortTitle == "" {
+			shortTitle = curTitle
 		}
 	}
-	if firstUserMsg == "" {
-		return ""
-	}
-
-	shortTitle := ""
-	prompt := fmt.Sprintf(
-		"Сформулируй короткий заголовок задачи на русском языке (4-7 слов, с заглавной буквы только первое слово и имена собственные, без кавычек, без точки в конце, без префиксов и номеров) по этому сообщению пользователя:\n\n%s",
-		truncateRunes(firstUserMsg, 600),
-	)
-	uCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	resp, uerr := host.InvokeUtilityAgent(uCtx, prompt)
-	cancel()
-	if uerr == nil {
-		shortTitle = cleanGeneratedTitle(resp)
-	}
-	if shortTitle == "" {
-		shortTitle = cleanGeneratedTitle(truncateRunes(firstUserMsg, 44))
-	}
 	if shortTitle == "" {
 		return ""
 	}
 
-	linkedIssueID := ""
-	if existingLink, lerr := p.store.GetIssueLinkByTaskID(ctx, t.ID); lerr == nil && existingLink != nil {
-		linkedIssueID = existingLink.BlagoID
-	} else {
-		wfName := p.resolveWorkflowName(ctx, t.WorkspaceID, t.WorkflowID)
-		if !isFullReleaseWorkflowName(wfName) {
-			if userID := p.activeBlagoUserID(ctx); userID != "" {
-				if iid, _, ierr := p.CreateIssueInBlago(ctx, userID, t.WorkspaceID, comp.BlagoID, shortTitle, truncateRunes(firstUserMsg, 2000), false, ""); ierr == nil && iid != "" {
-					linkedIssueID = iid
-					_ = p.store.UpsertTaskLink(ctx, TaskLink{
-						Kind:    "issue",
-						BlagoID: linkedIssueID,
-						TaskID:  t.ID,
-					})
-				}
+	if needsIssue {
+		if userID := p.activeBlagoUserID(ctx); userID != "" {
+			issueDesc := truncateRunes(firstUserMsg, 2000)
+			if issueDesc == "" {
+				issueDesc = fmt.Sprintf("Задача компонента #%s «%s» (быстрая разработка).", comp.BlagoID, comp.Title)
+			}
+			if iid, _, ierr := p.CreateIssueInBlago(ctx, userID, t.WorkspaceID, comp.BlagoID, shortTitle, issueDesc, false, ""); ierr == nil && iid != "" {
+				linkedIssueID = iid
+				_ = p.store.UpsertTaskLink(ctx, TaskLink{
+					Kind:    "issue",
+					BlagoID: linkedIssueID,
+					TaskID:  t.ID,
+				})
 			}
 		}
 	}
 
 	newTitle := formatTaskTitleWithIssue(comp.BlagoID, linkedIssueID, shortTitle)
+	if newTitle == "" || newTitle == curTitle {
+		return ""
+	}
 	if _, uerr := host.Tasks().Update(ctx, pluginsdk.UpdateTaskInput{
 		ID:    t.ID,
 		Title: &newTitle,
@@ -442,6 +464,24 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 		WorkflowID:       t.WorkflowID,
 	})
 	return newTitle
+}
+
+func stripTitleBrackets(title, compID, issueID string) string {
+	s := strings.TrimSpace(title)
+	for {
+		trimmed := s
+		if compID != "" && strings.HasPrefix(trimmed, "[#"+compID+"]") {
+			trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "[#"+compID+"]"))
+		}
+		if issueID != "" && strings.HasPrefix(trimmed, "["+issueID+"]") {
+			trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "["+issueID+"]"))
+		}
+		if trimmed == s {
+			break
+		}
+		s = trimmed
+	}
+	return s
 }
 
 func isFullReleaseWorkflowName(name string) bool {
