@@ -31,6 +31,9 @@ type BlagoPlugin struct {
 	issuesMu   sync.RWMutex
 	userIssues map[string][]BlagoIssue
 
+	autoTitlingMu sync.Mutex
+	autoTitling   map[string]bool
+
 	stopBg chan struct{}
 }
 
@@ -60,6 +63,7 @@ func NewBlagoPlugin(dataDir string) (*BlagoPlugin, error) {
 		pendingLogins: make(map[string]*pendingPTYLogin),
 		syncing:       make(map[string]bool),
 		userIssues:    make(map[string][]BlagoIssue),
+		autoTitling:   make(map[string]bool),
 		stopBg:        make(chan struct{}),
 	}
 	go p.backgroundSyncLoop()
@@ -108,7 +112,9 @@ func (p *BlagoPlugin) OnEvent(ctx context.Context, e *pluginsdk.Event) error {
 	if e == nil {
 		return nil
 	}
-	if strings.HasPrefix(e.EventType, "task.") || strings.HasPrefix(e.EventType, "session.") {
+	if strings.HasPrefix(e.EventType, "task.") ||
+		strings.HasPrefix(e.EventType, "task_session.") ||
+		strings.HasPrefix(e.EventType, "message.") {
 		return p.HandleTaskEvent(ctx, e)
 	}
 	return nil

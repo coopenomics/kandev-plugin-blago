@@ -262,7 +262,7 @@ func (p *BlagoPlugin) listHydratedComponentTasks(ctx context.Context, workspaceI
 				continue
 			}
 			// Auto-title generic component tasks from first user message if possible
-			if updatedTitle := p.maybeAutoTitleComponentTask(ctx, comp, t); updatedTitle != "" {
+			if updatedTitle := p.maybeAutoTitleComponentTask(ctx, comp, t, ""); updatedTitle != "" {
 				t.Title = updatedTitle
 			}
 			ct.Title = t.Title
@@ -292,7 +292,26 @@ func (p *BlagoPlugin) listHydratedComponentTasks(ctx context.Context, workspaceI
 	return out, nil
 }
 
-func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Component, t *pluginsdk.Task) string {
+func (p *BlagoPlugin) scheduleAutoTitle(componentBlagoID, taskID, candidateMsg string) {
+	if p.Host() == nil || componentBlagoID == "" || taskID == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		comp, cerr := p.store.GetComponent(ctx, componentBlagoID)
+		if cerr != nil || comp == nil {
+			return
+		}
+		t, gerr := p.Host().Tasks().Get(ctx, taskID)
+		if gerr != nil || t == nil {
+			return
+		}
+		_ = p.maybeAutoTitleComponentTask(ctx, comp, t, candidateMsg)
+	}()
+}
+
+func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Component, t *pluginsdk.Task, candidateMsg string) string {
 	host := p.Host()
 	if host == nil || comp == nil || t == nil || t.ArchivedAt != nil {
 		return ""
@@ -301,30 +320,38 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 	if strings.TrimSpace(t.Title) != defaultTitle {
 		return ""
 	}
-	msgs, _, err := host.Messages().List(ctx, pluginsdk.MessageFilter{
-		TaskIDs: []string{t.ID},
-		Types:   []string{"message"},
-	}, pluginsdk.Page{Limit: 15})
-	if err != nil || len(msgs) == 0 {
+
+	p.autoTitlingMu.Lock()
+	if p.autoTitling[t.ID] {
+		p.autoTitlingMu.Unlock()
 		return ""
 	}
-	var firstUserMsg string
-	for _, m := range msgs {
-		if m.AuthorType != "user" {
-			continue
+	p.autoTitling[t.ID] = true
+	p.autoTitlingMu.Unlock()
+	defer func() {
+		p.autoTitlingMu.Lock()
+		delete(p.autoTitling, t.ID)
+		p.autoTitlingMu.Unlock()
+	}()
+
+	firstUserMsg := extractCleanUserMessage(candidateMsg, t.Description)
+	if firstUserMsg == "" {
+		msgs, _, err := host.Messages().List(ctx, pluginsdk.MessageFilter{
+			TaskIDs: []string{t.ID},
+			Types:   []string{"message"},
+		}, pluginsdk.Page{Limit: 15})
+		if err != nil || len(msgs) == 0 {
+			return ""
 		}
-		txt := stripKandevSystemTags(m.Content)
-		if txt == "" || strings.HasPrefix(m.Source, "plugin:") {
-			continue
+		for _, m := range msgs {
+			if m.AuthorType != "user" || strings.HasPrefix(m.Source, "plugin:") {
+				continue
+			}
+			if cleaned := extractCleanUserMessage(m.Content, t.Description); cleaned != "" {
+				firstUserMsg = cleaned
+				break
+			}
 		}
-		// Skip auto-injected workflow step prompts
-		if strings.HasPrefix(txt, "Реализуй задачу, создай Pull Request") ||
-			strings.HasPrefix(txt, "Выполни этап ") ||
-			strings.HasPrefix(txt, "Выполни задачу по строгому порядку") {
-			continue
-		}
-		firstUserMsg = txt
-		break
 	}
 	if firstUserMsg == "" {
 		return ""
@@ -332,10 +359,10 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 
 	shortTitle := ""
 	prompt := fmt.Sprintf(
-		"Сформулируй очень короткий заголовок задачи на русском языке (4-7 слов, без кавычек, без точки в конце, без префиксов и номеров) по этому сообщению пользователя:\n\n%s",
+		"Сформулируй короткий заголовок задачи на русском языке (4-7 слов, с заглавной буквы только первое слово и имена собственные, без кавычек, без точки в конце, без префиксов и номеров) по этому сообщению пользователя:\n\n%s",
 		truncateRunes(firstUserMsg, 600),
 	)
-	uCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	uCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	resp, uerr := host.InvokeUtilityAgent(uCtx, prompt)
 	cancel()
 	if uerr == nil {
@@ -363,10 +390,49 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 	return newTitle
 }
 
-var kandevSystemTagRE = regexp.MustCompile(`(?s)<kandev-system>.*?</kandev-system>`)
+var (
+	kandevSystemTagRE      = regexp.MustCompile(`(?s)<kandev-system>.*?</kandev-system>`)
+	workflowInstructionsRE = regexp.MustCompile(`(?s)## Workflow instructions.*?<!--\s*/workflow-instructions\s*-->`)
+)
 
 func stripKandevSystemTags(s string) string {
-	return strings.TrimSpace(kandevSystemTagRE.ReplaceAllString(s, ""))
+	s = workflowInstructionsRE.ReplaceAllString(s, "")
+	s = kandevSystemTagRE.ReplaceAllString(s, "")
+	return strings.TrimSpace(s)
+}
+
+func extractCleanUserMessage(rawContent, taskDescription string) string {
+	txt := stripKandevSystemTags(rawContent)
+	if txt == "" {
+		return ""
+	}
+	desc := strings.TrimSpace(taskDescription)
+	if desc != "" && strings.HasPrefix(txt, desc) {
+		txt = strings.TrimSpace(txt[len(desc):])
+	}
+	// Resilient fallback when Kandev prepends the component brief + MCP tools block to the first user message
+	if strings.HasPrefix(txt, "Компонент Благороста **#") {
+		if idx := strings.Index(txt, "### Инструменты Благороста (MCP)"); idx >= 0 {
+			afterMCP := txt[idx:]
+			if sep := strings.Index(afterMCP, "\n\n"); sep >= 0 {
+				txt = strings.TrimSpace(afterMCP[sep+2:])
+			} else if sep := strings.Index(afterMCP, "\r\n\r\n"); sep >= 0 {
+				txt = strings.TrimSpace(afterMCP[sep+4:])
+			} else {
+				return ""
+			}
+		}
+	}
+	if txt == "" {
+		return ""
+	}
+	// Skip auto-injected workflow step prompts
+	if strings.HasPrefix(txt, "Реализуй задачу, создай Pull Request") ||
+		strings.HasPrefix(txt, "Выполни этап ") ||
+		strings.HasPrefix(txt, "Выполни задачу по строгому порядку") {
+		return ""
+	}
+	return txt
 }
 
 func truncateRunes(s string, max int) string {
@@ -703,6 +769,20 @@ func (p *BlagoPlugin) HandleTaskEvent(ctx context.Context, ev *pluginsdk.Event) 
 	if ev == nil || ev.Payload == nil {
 		return nil
 	}
+	isMessageEvent := strings.HasPrefix(ev.EventType, "message.")
+	candidateMsg := ""
+	if isMessageEvent {
+		msgType := strings.ToLower(strings.TrimSpace(firstString(ev.Payload, "type")))
+		if msgType != "" && msgType != "message" {
+			return nil
+		}
+		authorType := strings.ToLower(strings.TrimSpace(firstString(ev.Payload, "author_type")))
+		if authorType != "user" {
+			return nil
+		}
+		candidateMsg = firstString(ev.Payload, "content")
+	}
+
 	taskID := firstString(ev.Payload, "task_id", "id")
 	if taskID == "" {
 		if taskObj, ok := ev.Payload["task"].(map[string]any); ok {
@@ -712,28 +792,26 @@ func (p *BlagoPlugin) HandleTaskEvent(ctx context.Context, ev *pluginsdk.Event) 
 	if taskID == "" {
 		return nil
 	}
-	// Record activity for global Master shift and try auto-titling component launch tasks
+
+	// Record shift activity at most once per event and schedule auto-titling for component launch tasks
+	recordedComp := false
 	if ct, cerr := p.store.GetComponentTaskByTaskID(ctx, taskID); cerr == nil && ct != nil {
 		p.RecordGlobalShiftActivity(ctx, ct.ComponentBlagoID)
-		if p.Host() != nil {
-			if comp, _ := p.store.GetComponent(ctx, ct.ComponentBlagoID); comp != nil {
-				if t, gerr := p.Host().Tasks().Get(ctx, taskID); gerr == nil && t != nil {
-					_ = p.maybeAutoTitleComponentTask(ctx, comp, t)
-				}
-			}
-		}
+		recordedComp = true
+		p.scheduleAutoTitle(ct.ComponentBlagoID, taskID, candidateMsg)
 	}
 	link, err := p.store.GetTaskLinkByTaskID(ctx, taskID)
-	if err == nil && link != nil {
+	if err == nil && link != nil && !recordedComp {
 		if link.Kind == "component" {
 			p.RecordGlobalShiftActivity(ctx, link.BlagoID)
+			p.scheduleAutoTitle(link.BlagoID, taskID, candidateMsg)
 		} else if link.Kind == "issue" && link.ParentID != "" {
 			if parentCT, _ := p.store.GetComponentTaskByTaskID(ctx, link.ParentID); parentCT != nil {
 				p.RecordGlobalShiftActivity(ctx, parentCT.ComponentBlagoID)
 			}
 		}
 	}
-	if err != nil || link == nil || link.Kind != "issue" {
+	if !strings.HasPrefix(ev.EventType, "task.") || err != nil || link == nil || link.Kind != "issue" {
 		return nil
 	}
 	state := firstString(ev.Payload, "state", "new_state", "to_state")

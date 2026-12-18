@@ -292,6 +292,65 @@
   background: rgba(16, 185, 129, 0.12);
   color: #10b981;
 }
+.kpb-sep {
+  width: 1px;
+  height: 1.1rem;
+  background: var(--border);
+  margin: 0 0.1rem;
+}
+.kpb-timer-tip {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  min-width: 240px;
+  max-width: 340px;
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+.kpb-timer-tip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-weight: 600;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid var(--border);
+}
+.kpb-timer-tip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.kpb-timer-tip-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+.kpb-timer-tip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+.kpb-timer-tip-val {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: #10b981;
+}
+.kpb-timer-tip-meta {
+  font-weight: 400;
+  color: var(--muted-foreground);
+  margin-left: 0.25rem;
+}
+.kpb-timer-tip-foot {
+  padding-top: 0.3rem;
+  border-top: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-size: 0.7rem;
+}
 `;
 
   function escapeHtml(str) {
@@ -362,11 +421,80 @@
   function elapsedMinutes(startedAt) {
     if (!startedAt) return 0;
     const ms = Date.now() - new Date(startedAt).getTime();
-    return Math.max(1, Math.floor(ms / 60000));
+    const m = Math.round(ms / 60000);
+    return m > 0 ? m : 1;
   }
+
+  function minutesToFactHours(minutes) {
+    if (!minutes || minutes <= 0) return 0;
+    const hrs = Math.round((minutes / 60) * 100) / 100;
+    return hrs <= 0 ? 0.02 : hrs;
+  }
+
+  function formatHours(minutes) {
+    return `${minutesToFactHours(minutes).toFixed(2)} ч`;
+  }
+
+  function formatShortTime(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(d.getDate())}.${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function computeShiftAllocations(totalMinutes, activities) {
+    const acts = (activities || []).map((a) => Object.assign({}, a));
+    if (acts.length === 0 || totalMinutes <= 0) return [];
+    let totalEvents = 0;
+    for (let i = 0; i < acts.length; i++) {
+      if ((acts[i].events_count || 0) > 0) totalEvents += acts[i].events_count;
+    }
+    if (totalEvents === 0) totalEvents = acts.length;
+
+    let allocated = 0;
+    const rems = [];
+    for (let i = 0; i < acts.length; i++) {
+      const evCount = (acts[i].events_count || 0) > 0 ? acts[i].events_count : 1;
+      const exact = (totalMinutes * evCount) / totalEvents;
+      let mins = Math.floor(exact);
+      if (mins === 0 && totalMinutes >= acts.length) mins = 1;
+      acts[i].minutes = mins;
+      acts[i].percent = Math.round((evCount / totalEvents) * 100);
+      allocated += mins;
+      rems.push({ idx: i, rem: exact - mins });
+    }
+    while (allocated < totalMinutes) {
+      let best = 0;
+      for (let i = 1; i < rems.length; i++) {
+        if (rems[i].rem > rems[best].rem) best = i;
+      }
+      acts[rems[best].idx].minutes++;
+      rems[best].rem = -1;
+      allocated++;
+    }
+    while (allocated > totalMinutes) {
+      let best = -1;
+      for (let i = 0; i < acts.length; i++) {
+        if (acts[i].minutes > 1 && (best === -1 || acts[i].minutes > acts[best].minutes)) {
+          best = i;
+        }
+      }
+      if (best === -1) break;
+      acts[best].minutes--;
+      allocated--;
+    }
+    return acts;
+  }
+
+  let activeTimerStoreCleanup = null;
 
   window.registerKandevPlugin(PLUGIN_ID, {
     initialize(registry, host) {
+      if (activeTimerStoreCleanup) {
+        activeTimerStoreCleanup();
+        activeTimerStoreCleanup = null;
+      }
       if (!document.getElementById(STYLE_ID)) {
         const styleEl = document.createElement("style");
         styleEl.id = STYLE_ID;
@@ -377,6 +505,7 @@
       const React = host.React;
       const h = React.createElement;
       const { useState, useEffect, useCallback, useMemo } = React;
+      const UI = host.ui || {};
 
       function getWsId() {
         return host.context.getActiveWorkspaceId() || host.context.getWorkspaceIds()[0] || "";
@@ -390,36 +519,133 @@
         });
       }
 
-      function TopBarWidget() {
-        const [me, setMe] = useState(null);
-        const [activeTimer, setActiveTimer] = useState(null);
-        const [, setTick] = useState(0);
+      // Shared Master Timer store so main-top-bar and /blago stay synchronized
+      const timerStore = (() => {
+        let state = { me: null, activeTimer: null, tick: 0 };
+        let lastRefreshAt = 0;
+        let pollId = null;
+        let tickId = null;
+        const listeners = new Set();
 
-        const refresh = useCallback(async () => {
+        const emit = () => {
+          listeners.forEach((fn) => {
+            try { fn(state); } catch (_) {}
+          });
+        };
+
+        const refresh = async () => {
+          lastRefreshAt = Date.now();
           try {
             const [m, t] = await Promise.all([
               callAction("blago.me"),
               callAction("blago.time.active"),
             ]);
-            setMe(m);
-            setActiveTimer(t);
+            state = Object.assign({}, state, { me: m, activeTimer: t });
+            emit();
           } catch (_) {
             // ignore transient poll errors
           }
-        }, []);
+        };
 
+        const refreshIfStale = (maxAgeMs) => {
+          if (Date.now() - lastRefreshAt >= maxAgeMs) {
+            refresh();
+          }
+        };
+
+        const setActiveTimer = (t) => {
+          lastRefreshAt = Date.now();
+          state = Object.assign({}, state, { activeTimer: t });
+          emit();
+        };
+
+        const stopIntervals = () => {
+          if (pollId) { clearInterval(pollId); pollId = null; }
+          if (tickId) { clearInterval(tickId); tickId = null; }
+        };
+
+        const ensureIntervals = () => {
+          if (!pollId) pollId = setInterval(refresh, 15000);
+          if (!tickId) {
+            tickId = setInterval(() => {
+              state = Object.assign({}, state, { tick: state.tick + 1 });
+              emit();
+            }, 30000);
+          }
+        };
+
+        const subscribe = (fn) => {
+          listeners.add(fn);
+          ensureIntervals();
+          if (lastRefreshAt === 0 || Date.now() - lastRefreshAt > 5000) {
+            refresh();
+          }
+          return () => {
+            listeners.delete(fn);
+            if (listeners.size === 0) stopIntervals();
+          };
+        };
+
+        const destroy = () => {
+          listeners.clear();
+          stopIntervals();
+        };
+
+        return {
+          getState: () => state,
+          subscribe,
+          refresh,
+          refreshIfStale,
+          setActiveTimer,
+          destroy,
+        };
+      })();
+      activeTimerStoreCleanup = timerStore.destroy;
+
+      function useMasterTimerState() {
+        const [snap, setSnap] = useState(() => timerStore.getState());
         useEffect(() => {
-          refresh();
-          const id = setInterval(refresh, 15000);
-          const tId = setInterval(() => setTick((x) => x + 1), 30000);
-          return () => { clearInterval(id); clearInterval(tId); };
-        }, [refresh]);
+          setSnap(timerStore.getState());
+          return timerStore.subscribe(setSnap);
+        }, []);
+        return snap;
+      }
+
+      function renderTooltip(triggerEl, contentEl) {
+        if (UI.Tooltip && UI.TooltipTrigger && UI.TooltipContent) {
+          const tip = h(
+            UI.Tooltip,
+            null,
+            h(UI.TooltipTrigger, { asChild: true }, triggerEl),
+            h(
+              UI.TooltipContent,
+              {
+                side: "bottom",
+                align: "end",
+                sideOffset: 6,
+                style: { maxWidth: "360px", padding: "0.625rem 0.75rem", textAlign: "left" },
+              },
+              contentEl
+            )
+          );
+          return UI.TooltipProvider
+            ? h(UI.TooltipProvider, { delayDuration: 100 }, tip)
+            : tip;
+        }
+        return triggerEl;
+      }
+
+      function MasterTimerControl(props) {
+        const onStopped = props && props.onStopped;
+        const snap = useMasterTimerState();
+        const me = snap.me;
+        const activeTimer = snap.activeTimer;
 
         const startGlobalShift = async (e) => {
           e.stopPropagation();
           try {
             const res = await callAction("blago.time.start", { component_id: "__global__" });
-            setActiveTimer(res);
+            timerStore.setActiveTimer(res);
             host.toast.success("Таймер смены запущен — время распределится автоматически");
           } catch (err) {
             host.toast.error(err.message || "Не удалось запустить таймер");
@@ -439,11 +665,13 @@
                 host.toast.info(`Смена остановлена (${res.total_minutes || 0} мин): активности по компонентам не было, время не списано`);
               } else {
                 const summary = allocs
-                  .map((a) => `#${a.component_blago_id} (${a.minutes}м)`)
+                  .filter((a) => (a.minutes || 0) > 0)
+                  .map((a) => `#${a.component_blago_id}${a.component_title ? ` ${a.component_title}` : ""} (${a.minutes}м / ${formatHours(a.minutes)})`)
                   .join(", ");
                 host.toast.success(`Смена ${res.total_minutes} мин распределена: ${summary}`);
               }
-              refresh();
+              await timerStore.refresh();
+              if (onStopped) onStopped(res);
             } catch (err) {
               host.toast.error(err.message || "Не удалось остановить смену");
             }
@@ -456,44 +684,143 @@
               note: "Остановлен из верхней панели",
             });
             host.toast.success("Время Мастера зафиксировано");
-            refresh();
+            await timerStore.refresh();
+            if (onStopped) onStopped(null);
           } catch (err) {
             host.toast.error(err.message || "Не удалось остановить таймер");
           }
         };
 
         const shift = activeTimer && activeTimer.active_shift;
-        const shiftActs = (activeTimer && activeTimer.activities) || [];
-        const shiftTooltip = shiftActs.length > 0
-          ? "Затронуты в смене: " + shiftActs.map((a) => `#${a.component_blago_id} ${a.component_title || ""} (${a.events_count})`).join(", ") + ". Нажмите, чтобы остановить и распределить."
-          : "Таймер смены идёт. Нажмите, чтобы остановить.";
+        const activeLog = activeTimer && activeTimer.active_log;
+
+        if (shift) {
+          const totalMins = elapsedMinutes(shift.started_at);
+          const shiftActs = (activeTimer && activeTimer.activities) || [];
+          const allocs = computeShiftAllocations(totalMins, shiftActs);
+          const totalEvents = shiftActs.reduce((acc, a) => acc + (a.events_count || 0), 0);
+
+          const fallbackTitle = allocs.length > 0
+            ? `Распределение (${totalMins} мин): ` +
+              allocs.map((a) => `#${a.component_blago_id} ${a.component_title || ""} — ${a.minutes} мин (${formatHours(a.minutes)})`).join("; ")
+            : `Таймер смены (${totalMins} мин). Активности по компонентам пока нет.`;
+
+          const btn = h(
+            "button",
+            {
+              type: "button",
+              className: "kpb-chip kpb-chip-timer",
+              title: UI.Tooltip ? undefined : fallbackTitle,
+              onMouseEnter: () => timerStore.refreshIfStale(3000),
+              onClick: stopActive,
+            },
+            `■ Стоп · ${totalMins}м${shiftActs.length > 0 ? ` (${shiftActs.length} комп.)` : ""}`
+          );
+
+          const tipContent = h(
+            "div",
+            { className: "kpb-timer-tip" },
+            h(
+              "div",
+              { className: "kpb-timer-tip-head" },
+              h("span", null, allocs.length > 0 ? "Распределение смены" : "Таймер смены"),
+              h("span", { style: { color: "#10b981", fontVariantNumeric: "tabular-nums" } }, `${totalMins} мин (${formatHours(totalMins)})`)
+            ),
+            allocs.length === 0
+              ? h("div", { style: { color: "var(--muted-foreground)" } }, "Активности по компонентам пока нет — при остановке время не будет списано.")
+              : h(
+                  "div",
+                  { className: "kpb-timer-tip-list" },
+                  allocs.map((a) =>
+                    h(
+                      "div",
+                      { key: a.component_blago_id, className: "kpb-timer-tip-row" },
+                      h(
+                        "span",
+                        { className: "kpb-timer-tip-name" },
+                        `#${a.component_blago_id}${a.component_title ? ` ${a.component_title}` : ""}`
+                      ),
+                      h(
+                        "span",
+                        { className: "kpb-timer-tip-val" },
+                        `${a.minutes} мин`,
+                        h("span", { className: "kpb-timer-tip-meta" }, `(${formatHours(a.minutes)} · ${a.percent}%)`)
+                      )
+                    )
+                  )
+                ),
+            h(
+              "div",
+              { className: "kpb-timer-tip-foot" },
+              allocs.length > 0
+                ? `По событиям: ${totalEvents} · Нажмите, чтобы остановить и записать`
+                : "Нажмите, чтобы остановить смену"
+            )
+          );
+
+          return renderTooltip(btn, tipContent);
+        }
+
+        if (activeLog) {
+          const mins = elapsedMinutes(activeLog.started_at);
+          const compLabel = `#${activeLog.component_blago_id}${activeTimer.component_title ? ` ${activeTimer.component_title}` : ""}`;
+          const btn = h(
+            "button",
+            {
+              type: "button",
+              className: "kpb-chip kpb-chip-timer",
+              title: UI.Tooltip ? undefined : `Таймер на ${compLabel}: ${mins} мин. Нажмите, чтобы остановить.`,
+              onMouseEnter: () => timerStore.refreshIfStale(3000),
+              onClick: stopActive,
+            },
+            `■ Стоп · #${activeLog.component_blago_id} · ${mins}м`
+          );
+          const tipContent = h(
+            "div",
+            { className: "kpb-timer-tip" },
+            h(
+              "div",
+              { className: "kpb-timer-tip-head" },
+              h("span", null, "Таймер компонента"),
+              h("span", { style: { color: "#10b981", fontVariantNumeric: "tabular-nums" } }, `${mins} мин (${formatHours(mins)})`)
+            ),
+            h("div", null, compLabel),
+            h("div", { className: "kpb-timer-tip-foot" }, "Нажмите, чтобы остановить и записать")
+          );
+          return renderTooltip(btn, tipContent);
+        }
+
+        if (me && me.linked) {
+          const btn = h(
+            "button",
+            {
+              type: "button",
+              className: "kpb-chip",
+              title: UI.Tooltip ? undefined : "Запустить единый таймер Мастера (время распределится пропорционально активности)",
+              onClick: startGlobalShift,
+            },
+            "▶ Старт"
+          );
+          const tipContent = h(
+            "div",
+            { className: "kpb-timer-tip" },
+            h("div", { style: { fontWeight: 600 } }, "Единый таймер Мастера"),
+            h("div", { style: { color: "var(--muted-foreground)" } }, "Время смены распределится между затронутыми компонентами пропорционально активности.")
+          );
+          return renderTooltip(btn, tipContent);
+        }
+
+        return null;
+      }
+
+      function TopBarWidget() {
+        const snap = useMasterTimerState();
+        const me = snap.me;
 
         return h(
           "div",
           { className: "kpb-row", style: { gap: "0.35rem" } },
-          shift
-            ? h(
-                "button",
-                {
-                  type: "button",
-                  className: "kpb-chip kpb-chip-timer",
-                  title: shiftTooltip,
-                  onClick: stopActive,
-                },
-                `■ Стоп · ${elapsedMinutes(shift.started_at)}м${shiftActs.length > 0 ? ` (${shiftActs.length} комп.)` : ""}`
-              )
-            : me && me.linked
-              ? h(
-                  "button",
-                  {
-                    type: "button",
-                    className: "kpb-chip",
-                    title: "Запустить единый таймер Мастера (время распределится пропорционально активности)",
-                    onClick: startGlobalShift,
-                  },
-                  "▶ Старт"
-                )
-              : null,
+          h(MasterTimerControl),
           h(
             "button",
             {
@@ -707,6 +1034,7 @@
               setPassword("");
               host.toast.success("Вход выполнен. Синхронизация запущена в фоне.");
               await loadAll();
+              timerStore.refresh();
             }
           } catch (err) {
             setLoginErr(err.message || "Ошибка входа");
@@ -721,6 +1049,7 @@
             setSelectedCompId("");
             setCompData(null);
             await loadAll();
+            timerStore.refresh();
           } catch (err) {
             host.toast.error(err.message || "Ошибка выхода");
           }
@@ -825,27 +1154,6 @@
             loadComponent(selectedCompId);
           } catch (err) {
             host.toast.error(err.message || "Ошибка обновления статуса");
-          }
-        };
-
-        const handleTimerStart = async () => {
-          try {
-            const summary = await callAction("blago.time.start", { component_id: selectedCompId });
-            setCompData((prev) => (prev ? Object.assign({}, prev, { master_time_summary: summary }) : prev));
-            host.toast.success("Таймер Мастера запущен");
-          } catch (err) {
-            host.toast.error(err.message || "Ошибка запуска таймера");
-          }
-        };
-
-        const handleTimerStop = async () => {
-          const note = window.prompt("Краткая заметка (необязательно):", "") || "";
-          try {
-            const summary = await callAction("blago.time.stop", { component_id: selectedCompId, note });
-            setCompData((prev) => (prev ? Object.assign({}, prev, { master_time_summary: summary }) : prev));
-            host.toast.success("Время Мастера зафиксировано");
-          } catch (err) {
-            host.toast.error(err.message || "Ошибка остановки таймера");
           }
         };
 
@@ -954,7 +1262,64 @@
         const allArtifacts = compData ? [...(compData.artifacts || []), ...(compData.project_artifacts || [])] : [];
         const activeArt = allArtifacts.find((a) => a.id === selArtifactId) || allArtifacts[0] || null;
         const timeSummary = compData && compData.master_time_summary;
-        const activeLog = timeSummary && timeSummary.active_log;
+        const timeLogs = (timeSummary && timeSummary.logs) || [];
+        const totalMasterMins = (timeSummary && timeSummary.total_minutes) || 0;
+
+        const masterBadgeEl = (() => {
+          const badge = h(
+            "span",
+            {
+              className: "kpb-badge",
+              style: { cursor: "default" },
+              title: UI.Tooltip
+                ? undefined
+                : `Учтено по компоненту: ${totalMasterMins} мин (${formatHours(totalMasterMins)})`,
+            },
+            `Мастер: ${totalMasterMins} мин`
+          );
+          const recentLogs = timeLogs.slice(0, 6);
+          const tip = h(
+            "div",
+            { className: "kpb-timer-tip" },
+            h(
+              "div",
+              { className: "kpb-timer-tip-head" },
+              h("span", null, `Учёт Мастера · #${comp ? comp.blago_id : ""}`),
+              h("span", { style: { fontVariantNumeric: "tabular-nums" } }, `${totalMasterMins} мин (${formatHours(totalMasterMins)})`)
+            ),
+            recentLogs.length === 0
+              ? h("div", { style: { color: "var(--muted-foreground)" } }, "Записей времени по этому компоненту пока нет.")
+              : h(
+                  "div",
+                  { className: "kpb-timer-tip-list" },
+                  recentLogs.map((l) =>
+                    h(
+                      "div",
+                      { key: l.id, className: "kpb-timer-tip-row" },
+                      h(
+                        "span",
+                        { className: "kpb-timer-tip-name" },
+                        `${formatShortTime(l.stopped_at || l.started_at)}${l.note ? ` · ${l.note}` : ""}`
+                      ),
+                      h(
+                        "span",
+                        { className: "kpb-timer-tip-val" },
+                        `+${l.minutes}м`,
+                        h("span", { className: "kpb-timer-tip-meta" }, l.synced_to_blago ? "✓" : "⏳")
+                      )
+                    )
+                  )
+                ),
+            h(
+              "div",
+              { className: "kpb-timer-tip-foot" },
+              timeSummary && timeSummary.master_time_issue_id
+                ? `Задача Благороста: ${timeSummary.master_time_issue_id} · ✓ отправлено в Благорост`
+                : "Кнопка «+ Время» добавляет минуты вручную"
+            )
+          );
+          return renderTooltip(badge, tip);
+        })();
 
         return h(
           "div",
@@ -1017,10 +1382,29 @@
             { className: "kpb-main" },
             !comp
               ? h(
-                  "div",
-                  { className: "kpb-body", style: { display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "0.75rem", color: "var(--muted-foreground)" } },
-                  !sidebarOpen ? h("button", { className: "kpb-btn", onClick: () => setSidebarOpen(true) }, "Показать дерево проектов") : null,
-                  h("div", null, compLoading ? "Загрузка компонента..." : "Выберите компонент слева, чтобы открыть его задачу, подзадачи, артефакты и контекст.")
+                  React.Fragment,
+                  null,
+                  h(
+                    "div",
+                    { className: "kpb-topbar" },
+                    h(
+                      "div",
+                      { className: "kpb-row" },
+                      !sidebarOpen ? h("button", { className: "kpb-btn kpb-btn-sm", onClick: () => setSidebarOpen(true) }, "☰ Проекты") : null,
+                      h("div", { style: { fontWeight: 600, fontSize: "0.95rem" } }, "Благорост")
+                    ),
+                    h(
+                      "div",
+                      { className: "kpb-row" },
+                      h(MasterTimerControl)
+                    )
+                  ),
+                  h(
+                    "div",
+                    { className: "kpb-body", style: { display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "0.75rem", color: "var(--muted-foreground)" } },
+                    !sidebarOpen ? h("button", { className: "kpb-btn", onClick: () => setSidebarOpen(true) }, "Показать дерево проектов") : null,
+                    h("div", null, compLoading ? "Загрузка компонента..." : "Выберите компонент слева, чтобы открыть его задачу, подзадачи, артефакты и контекст.")
+                  )
                 )
               : h(
                   React.Fragment,
@@ -1043,9 +1427,11 @@
                     h(
                       "div",
                       { className: "kpb-row" },
-                      // Master time summary + manual adjustment (global timer is in top bar)
-                      h("span", { className: "kpb-badge" }, `Мастер: ${(timeSummary && timeSummary.total_minutes) || 0} мин`),
-                      h("button", { className: "kpb-btn kpb-btn-sm", onClick: () => setTimeModal(true) }, "+ Время"),
+                      h(MasterTimerControl, { onStopped: () => loadComponent(comp.blago_id) }),
+                      h("span", { className: "kpb-sep", "aria-hidden": "true" }),
+                      // Master time summary + manual adjustment for this component
+                      masterBadgeEl,
+                      h("button", { className: "kpb-btn kpb-btn-sm", title: "Добавить время Мастера вручную", onClick: () => setTimeModal(true) }, "+ Время"),
                       // Primary Component -> Native Task CTA (show quick open only when exactly 1 active launch)
                       compTasks.length === 1
                         ? h(
@@ -1510,6 +1896,10 @@
     },
 
     destroy() {
+      if (activeTimerStoreCleanup) {
+        activeTimerStoreCleanup();
+        activeTimerStoreCleanup = null;
+      }
       const el = document.getElementById(STYLE_ID);
       if (el) el.remove();
     },

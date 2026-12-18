@@ -24,6 +24,7 @@ func (p *BlagoPlugin) GetGlobalActiveTimer(ctx context.Context, userID string) (
 				acts[i].ComponentTitle = comp.Title
 			}
 		}
+		allocateShiftMinutes(elapsedShiftMinutes(sh.StartedAt, time.Now().UTC()), acts)
 		res.Activities = acts
 	}
 	if active, err := p.store.GetActiveMasterTimeLog(ctx, ""); err == nil && active != nil {
@@ -74,12 +75,7 @@ func (p *BlagoPlugin) StopGlobalShift(ctx context.Context, userID, note string) 
 		return &ShiftStopResult{Allocations: []ShiftActivityItem{}}, nil
 	}
 	now := time.Now().UTC()
-	totalMinutes := 1
-	if start, perr := time.Parse(time.RFC3339, sh.StartedAt); perr == nil {
-		if m := int(math.Round(now.Sub(start).Minutes())); m > 0 {
-			totalMinutes = m
-		}
-	}
+	totalMinutes := elapsedShiftMinutes(sh.StartedAt, now)
 	acts, err := p.store.ListShiftActivity(ctx, sh.ID)
 	if err != nil {
 		return nil, err
@@ -99,57 +95,7 @@ func (p *BlagoPlugin) StopGlobalShift(ctx context.Context, userID, note string) 
 		}, nil
 	}
 
-	// Proportional distribution with largest remainder (minimum 1 min if enough total minutes)
-	totalEvents := 0
-	for _, a := range acts {
-		if a.EventsCount > 0 {
-			totalEvents += a.EventsCount
-		}
-	}
-	if totalEvents == 0 {
-		totalEvents = len(acts)
-	}
-	allocated := 0
-	type remItem struct {
-		idx int
-		rem float64
-	}
-	rems := make([]remItem, len(acts))
-	for i := range acts {
-		exact := float64(totalMinutes) * float64(acts[i].EventsCount) / float64(totalEvents)
-		mins := int(math.Floor(exact))
-		if mins == 0 && totalMinutes >= len(acts) {
-			mins = 1
-		}
-		acts[i].Minutes = mins
-		allocated += mins
-		rems[i] = remItem{idx: i, rem: exact - float64(mins)}
-	}
-	// Adjust remainder so sum(minutes) == totalMinutes
-	for allocated < totalMinutes {
-		best := 0
-		for i := 1; i < len(rems); i++ {
-			if rems[i].rem > rems[best].rem {
-				best = i
-			}
-		}
-		acts[rems[best].idx].Minutes++
-		rems[best].rem = -1
-		allocated++
-	}
-	for allocated > totalMinutes {
-		best := -1
-		for i := range acts {
-			if acts[i].Minutes > 1 && (best == -1 || acts[i].Minutes > acts[best].Minutes) {
-				best = i
-			}
-		}
-		if best == -1 {
-			break
-		}
-		acts[best].Minutes--
-		allocated--
-	}
+	allocateShiftMinutes(totalMinutes, acts)
 
 	nowStr := now.Format(time.RFC3339)
 	allocNote := strings.TrimSpace(note)
@@ -190,6 +136,77 @@ func (p *BlagoPlugin) StopGlobalShift(ctx context.Context, userID, note string) 
 		TotalMinutes: totalMinutes,
 		Allocations:  acts,
 	}, nil
+}
+
+func elapsedShiftMinutes(startedAt string, now time.Time) int {
+	totalMinutes := 1
+	if start, perr := time.Parse(time.RFC3339, startedAt); perr == nil {
+		if m := int(math.Round(now.Sub(start).Minutes())); m > 0 {
+			totalMinutes = m
+		}
+	}
+	return totalMinutes
+}
+
+// allocateShiftMinutes distributes totalMinutes proportionally across acts
+// using largest remainder with a 1-minute floor when totalMinutes >= len(acts).
+func allocateShiftMinutes(totalMinutes int, acts []ShiftActivityItem) {
+	if len(acts) == 0 || totalMinutes <= 0 {
+		return
+	}
+	totalEvents := 0
+	for _, a := range acts {
+		if a.EventsCount > 0 {
+			totalEvents += a.EventsCount
+		}
+	}
+	if totalEvents == 0 {
+		totalEvents = len(acts)
+	}
+	allocated := 0
+	type remItem struct {
+		idx int
+		rem float64
+	}
+	rems := make([]remItem, len(acts))
+	for i := range acts {
+		evCount := acts[i].EventsCount
+		if evCount <= 0 {
+			evCount = 1
+		}
+		exact := float64(totalMinutes) * float64(evCount) / float64(totalEvents)
+		mins := int(math.Floor(exact))
+		if mins == 0 && totalMinutes >= len(acts) {
+			mins = 1
+		}
+		acts[i].Minutes = mins
+		allocated += mins
+		rems[i] = remItem{idx: i, rem: exact - float64(mins)}
+	}
+	for allocated < totalMinutes {
+		best := 0
+		for i := 1; i < len(rems); i++ {
+			if rems[i].rem > rems[best].rem {
+				best = i
+			}
+		}
+		acts[rems[best].idx].Minutes++
+		rems[best].rem = -1
+		allocated++
+	}
+	for allocated > totalMinutes {
+		best := -1
+		for i := range acts {
+			if acts[i].Minutes > 1 && (best == -1 || acts[i].Minutes > acts[best].Minutes) {
+				best = i
+			}
+		}
+		if best == -1 {
+			break
+		}
+		acts[best].Minutes--
+		allocated--
+	}
 }
 
 func (p *BlagoPlugin) GetMasterTimeSummary(ctx context.Context, componentID string) (*MasterTimeSummary, error) {
