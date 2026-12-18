@@ -639,7 +639,25 @@ func (s *Store) GetTaskLinkByTaskID(ctx context.Context, taskID string) (*TaskLi
 	var l TaskLink
 	err := s.db.QueryRowContext(ctx, `
 		SELECT kind, blago_id, task_id, parent_id, updated_at
-		FROM task_links WHERE task_id = ? LIMIT 1
+		FROM task_links WHERE task_id = ?
+		ORDER BY CASE WHEN kind = 'issue' THEN 0 ELSE 1 END, updated_at DESC
+		LIMIT 1
+	`, taskID).Scan(&l.Kind, &l.BlagoID, &l.TaskID, &l.ParentID, &l.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &l, nil
+}
+
+func (s *Store) GetIssueLinkByTaskID(ctx context.Context, taskID string) (*TaskLink, error) {
+	var l TaskLink
+	err := s.db.QueryRowContext(ctx, `
+		SELECT kind, blago_id, task_id, parent_id, updated_at
+		FROM task_links WHERE kind = 'issue' AND task_id = ?
+		ORDER BY updated_at DESC LIMIT 1
 	`, taskID).Scan(&l.Kind, &l.BlagoID, &l.TaskID, &l.ParentID, &l.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -661,6 +679,22 @@ func (s *Store) ListIssueLinksMap(ctx context.Context) map[string]string {
 		var bid, tid string
 		if rows.Scan(&bid, &tid) == nil {
 			out[bid] = tid
+		}
+	}
+	return out
+}
+
+func (s *Store) ListTaskIssueIDsMap(ctx context.Context) map[string]string {
+	out := map[string]string{}
+	rows, err := s.db.QueryContext(ctx, `SELECT task_id, blago_id FROM task_links WHERE kind = 'issue'`)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var tid, bid string
+		if rows.Scan(&tid, &bid) == nil {
+			out[tid] = bid
 		}
 	}
 	return out

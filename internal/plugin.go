@@ -546,13 +546,18 @@ func (p *BlagoPlugin) InvokeAgentTool(ctx context.Context, req *pluginsdk.AgentT
 		title := firstString(args, "title")
 		desc := firstString(args, "description")
 		createSub, _ := args["create_subtask"].(bool)
-		issueID, sub, err := p.CreateIssueInBlago(ctx, userID, req.Context.WorkspaceID, compID, title, desc, createSub)
+		linkTaskID := ""
+		if !createSub {
+			linkTaskID = strings.TrimSpace(req.Context.TaskID)
+		}
+		issueID, sub, err := p.CreateIssueInBlago(ctx, userID, req.Context.WorkspaceID, compID, title, desc, createSub, linkTaskID)
 		if err != nil {
 			return toolError(err.Error()), nil
 		}
 		return toolJSON(map[string]any{
-			"issue_id":   issueID,
-			"subtask_id": taskIDOrEmpty(sub),
+			"issue_id":       issueID,
+			"subtask_id":     taskIDOrEmpty(sub),
+			"linked_task_id": linkTaskID,
 		}), nil
 
 	case "sync_subtasks":

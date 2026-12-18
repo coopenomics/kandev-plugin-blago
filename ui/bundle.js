@@ -1473,6 +1473,22 @@
                                     h(
                                       "div",
                                       { className: "kpb-row" },
+                                      ct.blago_issue_id
+                                        ? h(
+                                            "button",
+                                            {
+                                              type: "button",
+                                              className: "kpb-badge",
+                                              style: { fontFamily: "monospace", cursor: "pointer", border: "1px solid var(--border)" },
+                                              title: "Открыть связанную задачу Благороста",
+                                              onClick: () => {
+                                                const match = issues.find((i) => i.id === ct.blago_issue_id);
+                                                openIssueDetail(match || { id: ct.blago_issue_id, title: ct.title });
+                                              },
+                                            },
+                                            ct.blago_issue_id
+                                          )
+                                        : null,
                                       h("strong", { style: { fontSize: "0.8125rem" } }, ct.title),
                                       ct.workflow_name ? h("span", { className: "kpb-badge" }, ct.workflow_name) : null,
                                       (ct.step_name || ct.state) ? h("span", { className: "kpb-badge kpb-badge-ok" }, ct.step_name || ct.state) : null
@@ -1702,7 +1718,19 @@
                       "select",
                       { className: "kpb-select", value: wfId, onChange: (e) => setWfId(e.target.value) },
                       (catalog.workflows || []).map((w) => h("option", { key: w.ID || w.id, value: w.ID || w.id }, w.Name || w.name))
-                    )
+                    ),
+                    (() => {
+                      const selWf = (catalog.workflows || []).find((w) => (w.ID || w.id) === wfId);
+                      const wfName = ((selWf && (selWf.Name || selWf.name)) || "").toLowerCase();
+                      const isFull = wfName.includes("полный") || wfName.includes("bmad") || wfName.includes("релиз");
+                      return h(
+                        "span",
+                        { style: { fontSize: "0.72rem", color: "var(--muted-foreground)" } },
+                        isFull
+                          ? "Полный цикл компонента: задачи в Благоросте и подзадачи создаются на этапе Эпиков."
+                          : "Быстрая задача: автоматически создаст и свяжет задачу в Благоросте (сразу по названию или после первого сообщения)."
+                      );
+                    })()
                   ),
                   h(
                     "div",

@@ -91,13 +91,37 @@ func (p *BlagoPlugin) OpenOrCreateComponentTask(ctx context.Context, userID, wor
 	if proj != nil {
 		projTitle = proj.Title
 	}
-	taskTitle := strings.TrimSpace(req.Title)
+	wfName := p.resolveWorkflowName(ctx, workspaceID, workflowID)
+	isFastDev := !isFullReleaseWorkflowName(wfName)
+
+	rawTitle := strings.TrimSpace(req.Title)
+	linkedIssueID := ""
+	if isFastDev && rawTitle != "" {
+		issueDesc := fmt.Sprintf("Задача компонента #%s «%s» (быстрая разработка).", comp.BlagoID, comp.Title)
+		if iid, _, ierr := p.CreateIssueInBlago(ctx, userID, workspaceID, comp.BlagoID, rawTitle, issueDesc, false, ""); ierr == nil && iid != "" {
+			linkedIssueID = iid
+		}
+	}
+
+	taskTitle := rawTitle
 	if taskTitle == "" {
 		taskTitle = fmt.Sprintf("[#%s] %s", comp.BlagoID, comp.Title)
-	} else if !strings.Contains(taskTitle, "#"+comp.BlagoID) {
-		taskTitle = fmt.Sprintf("[#%s] %s", comp.BlagoID, taskTitle)
+	} else {
+		taskTitle = formatTaskTitleWithIssue(comp.BlagoID, linkedIssueID, taskTitle)
 	}
 	desc := buildComponentTaskDescription(comp, projTitle)
+	if linkedIssueID != "" {
+		desc = fmt.Sprintf("Задача Благороста **%s**.\nКоммиты оформлять в формате `[%s][@ant] <тип>: <действие> — <зачем>`.\n\n%s",
+			linkedIssueID, linkedIssueID, desc)
+	}
+	meta := map[string]any{
+		"blago_kind":         "component",
+		"blago_component_id": comp.BlagoID,
+		"blago_project_id":   comp.ProjectBlagoID,
+	}
+	if linkedIssueID != "" {
+		meta["blago_issue_id"] = linkedIssueID
+	}
 	input := pluginsdk.CreateTaskInput{
 		WorkspaceID:  workspaceID,
 		WorkflowID:   workflowID,
@@ -105,11 +129,7 @@ func (p *BlagoPlugin) OpenOrCreateComponentTask(ctx context.Context, userID, wor
 		Description:  desc,
 		StartAgent:   req.StartAgent,
 		Repositories: repos,
-		Metadata: map[string]any{
-			"blago_kind":         "component",
-			"blago_component_id": comp.BlagoID,
-			"blago_project_id":   comp.ProjectBlagoID,
-		},
+		Metadata:     meta,
 	}
 	if strings.TrimSpace(req.AgentProfileID) != "" {
 		ap := strings.TrimSpace(req.AgentProfileID)
@@ -132,6 +152,13 @@ func (p *BlagoPlugin) OpenOrCreateComponentTask(ctx context.Context, userID, wor
 		BlagoID: comp.BlagoID,
 		TaskID:  created.ID,
 	})
+	if linkedIssueID != "" {
+		_ = p.store.UpsertTaskLink(ctx, TaskLink{
+			Kind:    "issue",
+			BlagoID: linkedIssueID,
+			TaskID:  created.ID,
+		})
+	}
 	p.RecordGlobalShiftActivity(ctx, comp.BlagoID)
 
 	createdSubs := 0
@@ -253,6 +280,7 @@ func (p *BlagoPlugin) listHydratedComponentTasks(ctx context.Context, workspaceI
 		}
 	}
 
+	taskIssues := p.store.ListTaskIssueIDsMap(ctx)
 	out := make([]ComponentTask, 0, len(stored))
 	loadedWfSteps := map[string]bool{}
 	for _, ct := range stored {
@@ -264,6 +292,9 @@ func (p *BlagoPlugin) listHydratedComponentTasks(ctx context.Context, workspaceI
 			// Auto-title generic component tasks from first user message if possible
 			if updatedTitle := p.maybeAutoTitleComponentTask(ctx, comp, t, ""); updatedTitle != "" {
 				t.Title = updatedTitle
+				if issLink, lerr := p.store.GetIssueLinkByTaskID(ctx, ct.TaskID); lerr == nil && issLink != nil {
+					taskIssues[ct.TaskID] = issLink.BlagoID
+				}
 			}
 			ct.Title = t.Title
 			ct.WorkflowID = t.WorkflowID
@@ -286,6 +317,9 @@ func (p *BlagoPlugin) listHydratedComponentTasks(ctx context.Context, workspaceI
 		}
 		if name, ok := wfNames[ct.WorkflowID]; ok {
 			ct.WorkflowName = name
+		}
+		if bid, ok := taskIssues[ct.TaskID]; ok {
+			ct.BlagoIssueID = bid
 		}
 		out = append(out, ct)
 	}
@@ -374,7 +408,22 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 	if shortTitle == "" {
 		return ""
 	}
-	newTitle := fmt.Sprintf("[#%s] %s", comp.BlagoID, shortTitle)
+
+	linkedIssueID := ""
+	if existingLink, lerr := p.store.GetIssueLinkByTaskID(ctx, t.ID); lerr == nil && existingLink != nil {
+		linkedIssueID = existingLink.BlagoID
+	} else {
+		wfName := p.resolveWorkflowName(ctx, t.WorkspaceID, t.WorkflowID)
+		if !isFullReleaseWorkflowName(wfName) {
+			if userID := p.activeBlagoUserID(ctx); userID != "" {
+				if iid, _, ierr := p.CreateIssueInBlago(ctx, userID, t.WorkspaceID, comp.BlagoID, shortTitle, truncateRunes(firstUserMsg, 2000), false, t.ID); ierr == nil && iid != "" {
+					linkedIssueID = iid
+				}
+			}
+		}
+	}
+
+	newTitle := formatTaskTitleWithIssue(comp.BlagoID, linkedIssueID, shortTitle)
 	if _, uerr := host.Tasks().Update(ctx, pluginsdk.UpdateTaskInput{
 		ID:    t.ID,
 		Title: &newTitle,
@@ -388,6 +437,51 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 		WorkflowID:       t.WorkflowID,
 	})
 	return newTitle
+}
+
+func isFullReleaseWorkflowName(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	return strings.Contains(low, "полный") || strings.Contains(low, "bmad") || strings.Contains(low, "релиз")
+}
+
+func (p *BlagoPlugin) resolveWorkflowName(ctx context.Context, workspaceID, workflowID string) string {
+	host := p.Host()
+	if host == nil || workspaceID == "" || workflowID == "" {
+		return ""
+	}
+	wfs, _, err := host.Workflows().List(ctx, workspaceID, pluginsdk.Page{Limit: 100})
+	if err != nil {
+		return ""
+	}
+	for _, w := range wfs {
+		if w.ID == workflowID {
+			return w.Name
+		}
+	}
+	return ""
+}
+
+func (p *BlagoPlugin) activeBlagoUserID(ctx context.Context) string {
+	accts, err := p.store.ListActiveUserAccounts(ctx)
+	if err != nil || len(accts) == 0 {
+		return ""
+	}
+	return accts[0].UserID
+}
+
+func formatTaskTitleWithIssue(compID, issueID, title string) string {
+	t := strings.TrimSpace(title)
+	if issueID != "" && !strings.Contains(t, issueID) {
+		if strings.HasPrefix(t, "[#"+compID+"]") {
+			rest := strings.TrimSpace(strings.TrimPrefix(t, "[#"+compID+"]"))
+			return fmt.Sprintf("[#%s][%s] %s", compID, issueID, rest)
+		}
+		return fmt.Sprintf("[#%s][%s] %s", compID, issueID, t)
+	}
+	if !strings.Contains(t, "#"+compID) {
+		return fmt.Sprintf("[#%s] %s", compID, t)
+	}
+	return t
 }
 
 var (
@@ -607,14 +701,24 @@ func (p *BlagoPlugin) UpdateIssueStatusInBlago(ctx context.Context, userID, issu
 
 var issueIDTokenRE = regexp.MustCompile(`\b[A-Z0-9]{2,6}-\d+\b`)
 
-func (p *BlagoPlugin) CreateIssueInBlago(ctx context.Context, userID, workspaceID, componentID, title, description string, createSubtask bool) (string, *pluginsdk.Task, error) {
+func (p *BlagoPlugin) CreateIssueInBlago(ctx context.Context, userID, workspaceID, componentID, title, description string, createSubtask bool, linkToTaskID string) (string, *pluginsdk.Task, error) {
 	if _, err := p.CheckComponentAccess(ctx, userID, componentID); err != nil {
 		return "", nil, err
 	}
-	// Idempotency guard: if an issue with the exact same title already exists in this component, return it instead of creating a duplicate.
+	linkToTaskID = strings.TrimSpace(linkToTaskID)
+	// If this BLAGODEV task is already linked to a Blagorost issue, reuse it to avoid duplicates.
+	if !createSubtask && linkToTaskID != "" {
+		if existingLink, lerr := p.store.GetIssueLinkByTaskID(ctx, linkToTaskID); lerr == nil && existingLink != nil && existingLink.BlagoID != "" {
+			return existingLink.BlagoID, nil, nil
+		}
+	}
+	// Idempotency guard: if an issue with the exact same title already exists in this component, link & return it instead of creating a duplicate.
 	normTitle := strings.ToLower(strings.TrimSpace(title))
 	for _, existing := range p.getComponentIssues(ctx, userID, componentID) {
 		if strings.ToLower(strings.TrimSpace(existing.Title)) == normTitle && existing.ID != "" {
+			if !createSubtask && linkToTaskID != "" {
+				p.linkIssueToTask(ctx, componentID, existing.ID, linkToTaskID)
+			}
 			return existing.ID, nil, nil
 		}
 	}
@@ -629,6 +733,9 @@ func (p *BlagoPlugin) CreateIssueInBlago(ctx context.Context, userID, workspaceI
 	issueID := issueIDTokenRE.FindString(rawOut)
 	if issueID == "" {
 		issueID = strings.TrimSpace(rawOut)
+	}
+	if !createSubtask && linkToTaskID != "" && issueID != "" {
+		p.linkIssueToTask(ctx, componentID, issueID, linkToTaskID)
 	}
 	// Refresh index and move newly created issue to IN_PROGRESS in background so MCP returns immediately
 	go func() {
@@ -650,6 +757,35 @@ func (p *BlagoPlugin) CreateIssueInBlago(ctx context.Context, userID, workspaceI
 		}
 	}
 	return issueID, sub, nil
+}
+
+func (p *BlagoPlugin) linkIssueToTask(ctx context.Context, componentID, issueID, taskID string) {
+	if issueID == "" || taskID == "" {
+		return
+	}
+	_ = p.store.UpsertTaskLink(ctx, TaskLink{
+		Kind:    "issue",
+		BlagoID: issueID,
+		TaskID:  taskID,
+	})
+	host := p.Host()
+	if host == nil {
+		return
+	}
+	if t, err := host.Tasks().Get(ctx, taskID); err == nil && t != nil && !strings.Contains(t.Title, issueID) {
+		newTitle := formatTaskTitleWithIssue(componentID, issueID, t.Title)
+		if _, uerr := host.Tasks().Update(ctx, pluginsdk.UpdateTaskInput{
+			ID:    taskID,
+			Title: &newTitle,
+		}); uerr == nil {
+			_ = p.store.AddComponentTask(ctx, ComponentTask{
+				TaskID:           taskID,
+				ComponentBlagoID: componentID,
+				Title:            newTitle,
+				WorkflowID:       t.WorkflowID,
+			})
+		}
+	}
 }
 
 func (p *BlagoPlugin) SaveArtifact(ctx context.Context, userID string, req SaveArtifactRequest) (*Artifact, error) {

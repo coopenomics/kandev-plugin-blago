@@ -152,6 +152,7 @@ type TaskLink struct {
 type ComponentTask struct {
 	TaskID           string `json:"task_id"`
 	ComponentBlagoID string `json:"component_blago_id"`
+	BlagoIssueID     string `json:"blago_issue_id,omitempty"`
 	Title            string `json:"title"`
 	WorkflowID       string `json:"workflow_id"`
 	WorkflowName     string `json:"workflow_name,omitempty"`
