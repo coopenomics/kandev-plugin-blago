@@ -226,7 +226,10 @@ func scanIssues(dir, projectID, componentID string) []BlagoIssue {
 		if id == "" {
 			continue
 		}
-		status := strings.ToUpper(metaStr(meta, "status"))
+		status := normalizeBlagoIssueStatus(metaStr(meta, "status"))
+		if status == "" {
+			status = strings.ToUpper(metaStr(meta, "status"))
+		}
 		if status == "" {
 			status = "BACKLOG"
 		}

@@ -34,7 +34,15 @@ type BlagoPlugin struct {
 	autoTitlingMu sync.Mutex
 	autoTitling   map[string]bool
 
+	statusSyncMu     sync.Mutex
+	statusSyncRecent map[string]statusSyncRecord
+
 	stopBg chan struct{}
+}
+
+type statusSyncRecord struct {
+	status string
+	at     time.Time
 }
 
 var (
@@ -62,9 +70,10 @@ func NewBlagoPlugin(dataDir string) (*BlagoPlugin, error) {
 		transports:    make(map[string]*CLITransport),
 		pendingLogins: make(map[string]*pendingPTYLogin),
 		syncing:       make(map[string]bool),
-		userIssues:    make(map[string][]BlagoIssue),
-		autoTitling:   make(map[string]bool),
-		stopBg:        make(chan struct{}),
+		userIssues:       make(map[string][]BlagoIssue),
+		autoTitling:      make(map[string]bool),
+		statusSyncRecent: make(map[string]statusSyncRecord),
+		stopBg:           make(chan struct{}),
 	}
 	go p.backgroundSyncLoop()
 	return p, nil
@@ -300,10 +309,19 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 	case "blago.issue.status":
 		issueID := firstString(body, "issue_id")
 		status := firstString(body, "status")
-		if err := p.UpdateIssueStatusInBlago(ctx, actorID, issueID, status); err != nil {
+		res, err := p.UpdateIssueStatusInBlagoWithResult(ctx, actorID, issueID, status, IssueStatusUpdateOptions{
+			AllowDoneFallback:    true,
+			IgnoreForbiddenError: false,
+		})
+		if err != nil {
 			return jsonError(400, err.Error()), nil
 		}
-		return jsonOK(map[string]any{"status": "ok"}), nil
+		return jsonOK(map[string]any{
+			"status":         "ok",
+			"applied_status": res.AppliedStatus,
+			"fallback":       res.FellBack,
+			"reason":         res.Reason,
+		}), nil
 
 	case "blago.artifact.get":
 		artID := firstString(body, "artifact_id")

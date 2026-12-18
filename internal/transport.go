@@ -153,15 +153,27 @@ func (t *CLITransport) CreateRequirement(ctx context.Context, parentID, title, d
 	return strings.TrimSpace(raw), err
 }
 
+func (t *CLITransport) Run(ctx context.Context, fn func(opCtx context.Context, runCLI func(args ...string) (string, error)) error) error {
+	return t.enqueue(ctx, func(opCtx context.Context) error {
+		return fn(opCtx, func(args ...string) (string, error) {
+			return t.runCLI(opCtx, args...)
+		})
+	})
+}
+
 func (t *CLITransport) PushPaths(ctx context.Context, targets []string) error {
 	if len(targets) == 0 {
 		return nil
 	}
 	return t.enqueue(ctx, func(opCtx context.Context) error {
+		_, _ = t.runCLI(opCtx, "remove", "--all")
 		if _, err := t.runCLI(opCtx, append([]string{"add"}, targets...)...); err != nil {
 			return err
 		}
-		_, err := t.runCLI(opCtx, "push")
-		return err
+		if _, err := t.runCLI(opCtx, "push"); err != nil {
+			_, _ = t.runCLI(opCtx, append([]string{"remove"}, targets...)...)
+			return err
+		}
+		return nil
 	})
 }
