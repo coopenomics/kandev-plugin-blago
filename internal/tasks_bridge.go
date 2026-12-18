@@ -1215,6 +1215,12 @@ func (p *BlagoPlugin) HandleTaskEvent(ctx context.Context, ev *pluginsdk.Event) 
 		return nil
 	}
 
+	if ev.EventType == "task.deleted" {
+		job := extractTaskDeleteSyncJob(ev, taskID)
+		p.scheduleTaskDeleteSync(job)
+		return nil
+	}
+
 	// Record shift activity at most once per event and schedule auto-titling for component launch tasks
 	recordedComp := false
 	if ct, cerr := p.store.GetComponentTaskByTaskID(ctx, taskID); cerr == nil && ct != nil {
@@ -1517,6 +1523,372 @@ func (p *BlagoPlugin) clearRecentStatusSync(userID, issueID, targetStatus string
 	if prev, ok := p.statusSyncRecent[key]; ok && prev.status == targetStatus {
 		delete(p.statusSyncRecent, key)
 	}
+}
+
+func (p *BlagoPlugin) clearAllRecentStatusSync(issueID string) {
+	suffix := ":" + issueID
+	p.statusSyncMu.Lock()
+	defer p.statusSyncMu.Unlock()
+	for k := range p.statusSyncRecent {
+		if strings.HasSuffix(k, suffix) {
+			delete(p.statusSyncRecent, k)
+		}
+	}
+}
+
+type IssueDeleteOptions struct {
+	// IgnoreForbiddenError suppresses permission errors when the user role cannot delete
+	// the issue in Blagorost (used for background automatic event sync).
+	IgnoreForbiddenError bool
+}
+
+type IssueDeleteResult struct {
+	IssueID     string
+	Deleted     bool
+	AlreadyGone bool
+	Skipped     bool
+	Reason      string
+}
+
+type taskDeleteSyncJob struct {
+	TaskID         string
+	Title          string
+	Metadata       map[string]any
+	ActorUserID    string
+	AssigneeUserID string
+	CreatedBy      string
+}
+
+func extractTaskDeleteSyncJob(ev *pluginsdk.Event, taskID string) taskDeleteSyncJob {
+	job := taskDeleteSyncJob{
+		TaskID:         taskID,
+		Title:          firstString(ev.Payload, "title"),
+		ActorUserID:    firstString(ev.Payload, "actor_id", "user_id"),
+		AssigneeUserID: firstString(ev.Payload, "assignee_user_id"),
+		CreatedBy:      firstString(ev.Payload, "created_by"),
+	}
+	if meta, ok := ev.Payload["metadata"].(map[string]any); ok {
+		job.Metadata = meta
+	}
+	if taskObj, ok := ev.Payload["task"].(map[string]any); ok {
+		if job.Title == "" {
+			job.Title = firstString(taskObj, "title")
+		}
+		if job.AssigneeUserID == "" {
+			job.AssigneeUserID = firstString(taskObj, "assignee_user_id")
+		}
+		if job.CreatedBy == "" {
+			job.CreatedBy = firstString(taskObj, "created_by")
+		}
+		if job.Metadata == nil {
+			if meta, ok := taskObj["metadata"].(map[string]any); ok {
+				job.Metadata = meta
+			}
+		}
+	}
+	return job
+}
+
+func (p *BlagoPlugin) scheduleTaskDeleteSync(job taskDeleteSyncJob) {
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		p.runTaskDeleteSync(bgCtx, job)
+	}()
+}
+
+func (p *BlagoPlugin) runTaskDeleteSync(ctx context.Context, job taskDeleteSyncJob) {
+	issueID, userID := p.resolveDeleteIssueAndUser(ctx, job)
+
+	// Always clean up dead local links for the deleted BLAGODEV task.
+	_ = p.store.DeleteTaskLinksByTaskID(ctx, job.TaskID)
+	_ = p.store.DeleteComponentTask(ctx, job.TaskID)
+
+	if issueID == "" || userID == "" {
+		return
+	}
+	if p.isProtectedMasterTimeIssue(ctx, userID, issueID) {
+		log.Printf("kandev-plugin-blago: skipping Blagorost delete for protected master time issue %s (task %s)", issueID, job.TaskID)
+		return
+	}
+	if !p.acquireIssueDelete(issueID) {
+		return
+	}
+	defer p.releaseIssueDelete(issueID)
+
+	res, err := p.DeleteIssueInBlagoWithResult(ctx, userID, issueID, IssueDeleteOptions{
+		IgnoreForbiddenError: true,
+	})
+	if err != nil {
+		log.Printf("kandev-plugin-blago: delete Blagorost issue %s for deleted task %s failed: %v", issueID, job.TaskID, err)
+		return
+	}
+	if res == nil {
+		return
+	}
+	switch {
+	case res.Deleted:
+		log.Printf("kandev-plugin-blago: deleted Blagorost issue %s after BLAGODEV task %s deletion", issueID, job.TaskID)
+	case res.AlreadyGone:
+		log.Printf("kandev-plugin-blago: Blagorost issue %s already absent for deleted task %s", issueID, job.TaskID)
+	case res.Skipped:
+		log.Printf("kandev-plugin-blago: skipped Blagorost delete for issue %s (task %s): %s", issueID, job.TaskID, res.Reason)
+	}
+}
+
+func (p *BlagoPlugin) resolveDeleteIssueAndUser(ctx context.Context, job taskDeleteSyncJob) (issueID, userID string) {
+	accounts, err := p.store.ListActiveUserAccounts(ctx)
+	if err != nil || len(accounts) == 0 {
+		return "", ""
+	}
+	users := []string{job.ActorUserID, job.AssigneeUserID, job.CreatedBy}
+
+	// 1. Authoritative link in SQLite task_links
+	if link, lerr := p.store.GetIssueLinkByTaskID(ctx, job.TaskID); lerr == nil && link != nil && strings.TrimSpace(link.BlagoID) != "" {
+		bid := strings.TrimSpace(link.BlagoID)
+		uid := pickBlagoUserForIssue(accounts, bid, users...)
+		if uid == "" {
+			uid = pickBlagoUserByCandidates(accounts, users...)
+		}
+		return bid, uid
+	}
+
+	// 2. Structured task metadata from task.deleted payload
+	if metaID := extractIssueIDFromMetadata(job.Metadata); metaID != "" {
+		if !p.isIssueLinkedToOtherTask(ctx, metaID, job.TaskID) {
+			uid := pickBlagoUserForIssue(accounts, metaID, users...)
+			if uid == "" {
+				uid = pickBlagoUserByCandidates(accounts, users...)
+			}
+			return metaID, uid
+		}
+	}
+
+	// 3. Bracketed [ID] tokens from task title — require a real local issue file to avoid false positives
+	for _, cid := range extractIssueIDsFromTitle(job.Title) {
+		if p.isIssueLinkedToOtherTask(ctx, cid, job.TaskID) {
+			continue
+		}
+		if uid := pickBlagoUserForIssue(accounts, cid, users...); uid != "" {
+			return cid, uid
+		}
+	}
+	return "", ""
+}
+
+func (p *BlagoPlugin) isIssueLinkedToOtherTask(ctx context.Context, issueID, taskID string) bool {
+	if link, err := p.store.GetTaskLink(ctx, "issue", issueID); err == nil && link != nil {
+		otherID := strings.TrimSpace(link.TaskID)
+		if otherID != "" && otherID != taskID {
+			return true
+		}
+	}
+	return false
+}
+
+func pickBlagoUserByCandidates(accounts []UserAccount, candidateUserIDs ...string) string {
+	if len(accounts) == 0 {
+		return ""
+	}
+	byID := make(map[string]UserAccount, len(accounts))
+	for _, a := range accounts {
+		byID[a.UserID] = a
+	}
+	for _, cid := range candidateUserIDs {
+		cid = strings.TrimSpace(cid)
+		if cid == "" {
+			continue
+		}
+		if acct, ok := byID[cid]; ok {
+			return acct.UserID
+		}
+	}
+	return accounts[0].UserID
+}
+
+func (p *BlagoPlugin) isProtectedMasterTimeIssue(ctx context.Context, userID, issueID string) bool {
+	if p.store.IsMasterTimeIssue(ctx, issueID) {
+		return true
+	}
+	for _, iss := range p.getIssuesForUser(userID) {
+		if iss.ID == issueID && isMasterTimeIssueTitle(iss.Title) {
+			return true
+		}
+	}
+	if acct, err := p.store.GetUserAccount(ctx, userID); err == nil && acct != nil && acct.BlagoDir != "" {
+		if issueFile := findIssueFile(acct.BlagoDir, issueID); issueFile != "" {
+			if raw, rerr := os.ReadFile(issueFile); rerr == nil {
+				if isMasterTimeIssueTitle(extractFrontmatterTitle(raw)) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func isMasterTimeIssueTitle(title string) bool {
+	return strings.Contains(title, "Управление производством") || strings.Contains(title, "[MASTER]")
+}
+
+func extractFrontmatterTitle(raw []byte) string {
+	meta, _ := parseFrontmatter(raw)
+	return metaStr(meta, "title")
+}
+
+func (p *BlagoPlugin) acquireIssueDelete(issueID string) bool {
+	p.deletingMu.Lock()
+	defer p.deletingMu.Unlock()
+	if p.deletingIssues == nil {
+		p.deletingIssues = make(map[string]bool)
+	}
+	if p.deletingIssues[issueID] {
+		return false
+	}
+	p.deletingIssues[issueID] = true
+	return true
+}
+
+func (p *BlagoPlugin) releaseIssueDelete(issueID string) {
+	p.deletingMu.Lock()
+	defer p.deletingMu.Unlock()
+	delete(p.deletingIssues, issueID)
+}
+
+func (p *BlagoPlugin) removeCachedIssue(issueID string) {
+	if issueID == "" {
+		return
+	}
+	p.issuesMu.Lock()
+	for uid, list := range p.userIssues {
+		filtered := list[:0]
+		changed := false
+		for _, iss := range list {
+			if iss.ID == issueID {
+				changed = true
+				continue
+			}
+			filtered = append(filtered, iss)
+		}
+		if changed {
+			cp := make([]BlagoIssue, len(filtered))
+			copy(cp, filtered)
+			p.userIssues[uid] = cp
+		}
+	}
+	p.issuesMu.Unlock()
+}
+
+func (p *BlagoPlugin) DeleteIssueInBlago(ctx context.Context, userID, issueID string) error {
+	_, err := p.DeleteIssueInBlagoWithResult(ctx, userID, issueID, IssueDeleteOptions{
+		IgnoreForbiddenError: true,
+	})
+	return err
+}
+
+func (p *BlagoPlugin) DeleteIssueInBlagoWithResult(
+	ctx context.Context,
+	userID, issueID string,
+	opts IssueDeleteOptions,
+) (*IssueDeleteResult, error) {
+	issueID = strings.TrimSpace(issueID)
+	if issueID == "" {
+		return nil, errors.New("не указан ID задачи Благороста")
+	}
+	tr, acct, err := p.getUserTransport(userID)
+	if err != nil {
+		return nil, err
+	}
+	res := &IssueDeleteResult{IssueID: issueID}
+
+	opErr := tr.Run(ctx, func(opCtx context.Context, runCLI func(args ...string) (string, error)) error {
+		target := issueID
+		if issueFile := findIssueFile(acct.BlagoDir, issueID); issueFile != "" {
+			if raw, rerr := os.ReadFile(issueFile); rerr == nil && isMasterTimeIssueTitle(extractFrontmatterTitle(raw)) {
+				res.Skipped = true
+				res.Reason = "техническая задача учёта времени Мастера защищена от удаления"
+				return nil
+			}
+			if rel, rerr := filepath.Rel(acct.BlagoDir, issueFile); rerr == nil && rel != "" {
+				target = rel
+			}
+		}
+
+		_, delErr := runCLI("del", "issue", "--force", target)
+		if delErr == nil {
+			res.Deleted = true
+			p.removeCachedIssue(issueID)
+			p.clearAllRecentStatusSync(issueID)
+			return nil
+		}
+		if isBlagoNotFoundError(delErr) {
+			res.AlreadyGone = true
+			res.Reason = "задача уже отсутствует в Благоросте"
+			p.removeCachedIssue(issueID)
+			p.clearAllRecentStatusSync(issueID)
+			return nil
+		}
+		if isBlagoDeletePermissionError(delErr) {
+			res.Skipped = true
+			res.Reason = "недостаточно прав для удаления задачи в Благоросте"
+			if opts.IgnoreForbiddenError {
+				return nil
+			}
+			return delErr
+		}
+		return delErr
+	})
+	if opErr != nil {
+		return res, opErr
+	}
+	return res, nil
+}
+
+func isBlagoNotFoundError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	markers := []string{
+		"не найдено в индексе",
+		"не найдена",
+		"не найдено",
+		"not found",
+		"issue_not_found",
+		"capital_issue_not_found",
+		"status code 404",
+		"http 404",
+	}
+	for _, m := range markers {
+		if strings.Contains(msg, m) {
+			return true
+		}
+	}
+	return false
+}
+
+func isBlagoDeletePermissionError(err error) bool {
+	if isBlagoStatusPermissionError(err) {
+		return true
+	}
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	markers := []string{
+		"delete_forbidden",
+		"capital_issue_delete_forbidden",
+		"удаление запрещено",
+		"нет прав на удаление",
+		"только мастер",
+		"только автор",
+	}
+	for _, m := range markers {
+		if strings.Contains(msg, m) {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeBlagoIssueStatus(status string) string {

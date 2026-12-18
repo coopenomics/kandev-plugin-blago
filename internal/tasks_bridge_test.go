@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/kdlbs/kandev/pluginsdk"
 )
 
 func TestNormalizeBlagoIssueStatus(t *testing.T) {
@@ -481,5 +483,272 @@ func TestPickBlagoUserForIssue_PrefersActorOverDefault(t *testing.T) {
 	}
 	if got := pickBlagoUserForIssue(accounts, "5E3-13", "", ""); got != "user-master" {
 		t.Fatalf("pickBlagoUserForIssue fallback = %q, want user-master", got)
+	}
+}
+
+func TestExtractTaskDeleteSyncJob(t *testing.T) {
+	ev := &pluginsdk.Event{
+		EventType: "task.deleted",
+		Payload: map[string]any{
+			"task_id":          "task-123",
+			"title":            "[#79][5E3-14] Тест удаления",
+			"assignee_user_id": "user-2",
+			"metadata": map[string]any{
+				"plugin:kandev-plugin-blago": map[string]any{
+					"blago_issue_id": "5E3-14",
+				},
+			},
+		},
+	}
+	job := extractTaskDeleteSyncJob(ev, "task-123")
+	if job.TaskID != "task-123" || job.Title != "[#79][5E3-14] Тест удаления" || job.AssigneeUserID != "user-2" {
+		t.Fatalf("unexpected extracted job: %+v", job)
+	}
+	if got := extractIssueIDFromMetadata(job.Metadata); got != "5E3-14" {
+		t.Fatalf("metadata issue id = %q, want 5E3-14", got)
+	}
+}
+
+func TestRunTaskDeleteSync_LinkedTaskDeletesInBlagoAndCleansStore(t *testing.T) {
+	p, _, logPath, _ := setupTestPluginWithFakeBlago(t, `exit 0`, "IN_PROGRESS")
+	ctx := context.Background()
+
+	if err := p.store.UpsertComponent(ctx, Component{
+		BlagoID:        "79",
+		ProjectBlagoID: "7",
+		Title:          "Конвейер разработки v1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.UpdateComponentRootTask(ctx, "79", "task-del-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.AddComponentTask(ctx, ComponentTask{
+		TaskID:           "task-del-1",
+		ComponentBlagoID: "79",
+		Title:            "[#79][5E3-13] Удаляемая задача",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.UpsertTaskLink(ctx, TaskLink{
+		Kind:    "issue",
+		BlagoID: "5E3-13",
+		TaskID:  "task-del-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	p.runTaskDeleteSync(ctx, taskDeleteSyncJob{
+		TaskID: "task-del-1",
+		Title:  "[#79][5E3-13] Удаляемая задача",
+	})
+
+	logBytes, _ := os.ReadFile(logPath)
+	wantCmd := "del issue --force 7-proj/components/79-comp/issues/5E3-13-auto-close.md"
+	if !strings.Contains(string(logBytes), wantCmd) {
+		t.Fatalf("expected blago CLI call %q, got log:\n%s", wantCmd, string(logBytes))
+	}
+	if len(p.userIssues["default-user"]) != 0 {
+		t.Fatalf("expected issue 5E3-13 to be removed from userIssues cache, got %+v", p.userIssues["default-user"])
+	}
+	if link, _ := p.store.GetIssueLinkByTaskID(ctx, "task-del-1"); link != nil {
+		t.Fatalf("expected issue task_link to be removed, got %+v", link)
+	}
+	if ct, _ := p.store.GetComponentTaskByTaskID(ctx, "task-del-1"); ct != nil {
+		t.Fatalf("expected component_task to be removed, got %+v", ct)
+	}
+	if comp, err := p.store.GetComponent(ctx, "79"); err != nil || comp.RootTaskID != "" {
+		t.Fatalf("expected component root_task_id to be cleared, got comp=%+v err=%v", comp, err)
+	}
+}
+
+func TestRunTaskDeleteSync_MetadataFallback(t *testing.T) {
+	p, _, logPath, _ := setupTestPluginWithFakeBlago(t, `exit 0`, "IN_PROGRESS")
+
+	p.runTaskDeleteSync(context.Background(), taskDeleteSyncJob{
+		TaskID: "task-meta-only",
+		Title:  "Без префикса в заголовке",
+		Metadata: map[string]any{
+			"plugin:kandev-plugin-blago": map[string]any{
+				"blago_issue_id": "5E3-13",
+			},
+		},
+	})
+
+	logBytes, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(logBytes), "del issue --force 7-proj/components/79-comp/issues/5E3-13-auto-close.md") {
+		t.Fatalf("expected metadata-resolved delete, log:\n%s", string(logBytes))
+	}
+	if len(p.userIssues["default-user"]) != 0 {
+		t.Fatalf("expected cached issue to be removed")
+	}
+}
+
+func TestRunTaskDeleteSync_SkipsWhenIssueReownedByAnotherTask(t *testing.T) {
+	p, _, logPath, _ := setupTestPluginWithFakeBlago(t, `exit 0`, "IN_PROGRESS")
+	ctx := context.Background()
+
+	if err := p.store.UpsertTaskLink(ctx, TaskLink{
+		Kind:    "issue",
+		BlagoID: "5E3-13",
+		TaskID:  "task-other-live",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Deleting an old duplicate whose title/metadata still mentions 5E3-13 must NOT delete 5E3-13.
+	p.runTaskDeleteSync(ctx, taskDeleteSyncJob{
+		TaskID: "task-old-dup",
+		Title:  "[#79][5E3-13] Старый дубль",
+		Metadata: map[string]any{
+			"blago_issue_id": "5E3-13",
+		},
+	})
+
+	logBytes, _ := os.ReadFile(logPath)
+	if strings.TrimSpace(string(logBytes)) != "" {
+		t.Fatalf("expected no blago CLI calls when issue belongs to another task, got:\n%s", string(logBytes))
+	}
+	if len(p.userIssues["default-user"]) != 1 {
+		t.Fatalf("expected cached issue 5E3-13 to remain intact")
+	}
+	if link, _ := p.store.GetTaskLink(ctx, "issue", "5E3-13"); link == nil || link.TaskID != "task-other-live" {
+		t.Fatalf("expected live link to task-other-live to remain intact, got %+v", link)
+	}
+}
+
+func TestRunTaskDeleteSync_ComponentTaskWithoutIssueDoesNotDeleteInBlago(t *testing.T) {
+	p, _, logPath, _ := setupTestPluginWithFakeBlago(t, `exit 0`, "IN_PROGRESS")
+	ctx := context.Background()
+
+	if err := p.store.UpsertComponent(ctx, Component{
+		BlagoID:        "79",
+		ProjectBlagoID: "7",
+		Title:          "Конвейер разработки v1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.UpdateComponentRootTask(ctx, "79", "task-root-only"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.AddComponentTask(ctx, ComponentTask{
+		TaskID:           "task-root-only",
+		ComponentBlagoID: "79",
+		Title:            "[#79] Конвейер разработки v1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	p.runTaskDeleteSync(ctx, taskDeleteSyncJob{
+		TaskID: "task-root-only",
+		Title:  "[#79] Конвейер разработки v1",
+		Metadata: map[string]any{
+			"blago_kind":         "component",
+			"blago_component_id": "79",
+		},
+	})
+
+	logBytes, _ := os.ReadFile(logPath)
+	if strings.TrimSpace(string(logBytes)) != "" {
+		t.Fatalf("expected no blago delete for root component task without issue, got:\n%s", string(logBytes))
+	}
+	if len(p.userIssues["default-user"]) != 1 {
+		t.Fatalf("expected unrelated issue in cache to stay untouched")
+	}
+	if ct, _ := p.store.GetComponentTaskByTaskID(ctx, "task-root-only"); ct != nil {
+		t.Fatalf("expected component_task to be deleted, got %+v", ct)
+	}
+}
+
+func TestRunTaskDeleteSync_ProtectedMasterTimeIssueSkipped(t *testing.T) {
+	p, _, logPath, _ := setupTestPluginWithFakeBlago(t, `exit 0`, "IN_PROGRESS")
+	ctx := context.Background()
+
+	if err := p.store.UpsertComponent(ctx, Component{
+		BlagoID:        "79",
+		ProjectBlagoID: "7",
+		Title:          "Конвейер разработки v1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.UpdateComponentMasterTimeIssue(ctx, "79", "5E3-13"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.UpsertTaskLink(ctx, TaskLink{
+		Kind:    "issue",
+		BlagoID: "5E3-13",
+		TaskID:  "task-master-link",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	p.runTaskDeleteSync(ctx, taskDeleteSyncJob{
+		TaskID: "task-master-link",
+		Title:  "[5E3-13] Управление производством: Конвейер разработки v1",
+	})
+
+	logBytes, _ := os.ReadFile(logPath)
+	if strings.TrimSpace(string(logBytes)) != "" {
+		t.Fatalf("expected master time issue to be protected from deletion, got:\n%s", string(logBytes))
+	}
+	if len(p.userIssues["default-user"]) != 1 {
+		t.Fatalf("expected master time issue to stay in cache")
+	}
+}
+
+func TestDeleteIssueInBlago_PermissionForbiddenKeepsCache(t *testing.T) {
+	fakeScript := `
+if [ "$1" = "del" ]; then
+  echo 'CAPITAL_ISSUE_DELETE_FORBIDDEN: Недостаточно прав для удаления задачи' >&2
+  exit 1
+fi
+exit 0
+`
+	p, _, _, _ := setupTestPluginWithFakeBlago(t, fakeScript, "IN_PROGRESS")
+
+	// Background sync ignores forbidden cleanly and keeps cached issue intact
+	res, err := p.DeleteIssueInBlagoWithResult(context.Background(), "default-user", "5E3-13", IssueDeleteOptions{
+		IgnoreForbiddenError: true,
+	})
+	if err != nil {
+		t.Fatalf("expected background delete to ignore forbidden error, got: %v", err)
+	}
+	if !res.Skipped || res.Deleted {
+		t.Fatalf("got %+v, want Skipped=true Deleted=false", res)
+	}
+	if len(p.userIssues["default-user"]) != 1 {
+		t.Fatalf("expected issue to stay in cache after forbidden error")
+	}
+
+	// Explicit mode surfaces the error
+	_, err = p.DeleteIssueInBlagoWithResult(context.Background(), "default-user", "5E3-13", IssueDeleteOptions{
+		IgnoreForbiddenError: false,
+	})
+	if err == nil {
+		t.Fatal("expected error when IgnoreForbiddenError=false")
+	}
+}
+
+func TestDeleteIssueInBlago_AlreadyGoneIdempotent(t *testing.T) {
+	fakeScript := `
+if [ "$1" = "del" ]; then
+  echo 'Не найдено в индексе и pending-create: 5E3-13' >&2
+  exit 1
+fi
+exit 0
+`
+	p, _, _, _ := setupTestPluginWithFakeBlago(t, fakeScript, "IN_PROGRESS")
+
+	res, err := p.DeleteIssueInBlagoWithResult(context.Background(), "default-user", "5E3-13", IssueDeleteOptions{
+		IgnoreForbiddenError: true,
+	})
+	if err != nil {
+		t.Fatalf("expected already-gone delete to succeed idempotently, got: %v", err)
+	}
+	if !res.AlreadyGone || res.Deleted {
+		t.Fatalf("got %+v, want AlreadyGone=true Deleted=false", res)
+	}
+	if len(p.userIssues["default-user"]) != 0 {
+		t.Fatalf("expected already-gone issue to be removed from cache")
 	}
 }

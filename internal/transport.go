@@ -135,6 +135,17 @@ func (t *CLITransport) CreateIssue(ctx context.Context, componentID, title, desc
 	return strings.TrimSpace(raw), err
 }
 
+func (t *CLITransport) DeleteIssue(ctx context.Context, target string) error {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return fmt.Errorf("empty issue delete target")
+	}
+	return t.enqueue(ctx, func(opCtx context.Context) error {
+		_, err := t.runCLI(opCtx, "del", "issue", "--force", target)
+		return err
+	})
+}
+
 func (t *CLITransport) CreateRequirement(ctx context.Context, parentID, title, desc string) (string, error) {
 	var raw string
 	err := t.enqueue(ctx, func(opCtx context.Context) error {
