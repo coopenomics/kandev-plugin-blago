@@ -3,6 +3,7 @@ name: Build kandev-plugin-blago (linux/amd64)
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -42,28 +43,49 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o dist/server/plugin-linux-amd64 .
           cp manifest.yaml dist/manifest.yaml
           cp ui/bundle.js dist/ui/bundle.js
+          (cd dist && sha256sum manifest.yaml server/plugin-linux-amd64 ui/bundle.js > checksums.txt)
 
       - name: Package plugin bundle
         working-directory: plugin
         run: |
-          tar -czf kandev-plugin-blago-linux-amd64.tar.gz -C dist .
+          VERSION=$(grep '^version:' manifest.yaml | awk '{print $2}' | tr -d '"')
+          echo "PLUGIN_VERSION=${VERSION}" >> "$GITHUB_ENV"
+          tar -czf "kandev-plugin-blago-${VERSION}.tar.gz" -C dist .
+          cp "kandev-plugin-blago-${VERSION}.tar.gz" kandev-plugin-blago-linux-amd64.tar.gz
+          sha256sum "kandev-plugin-blago-${VERSION}.tar.gz" > "kandev-plugin-blago-${VERSION}.tar.gz.sha256"
           sha256sum kandev-plugin-blago-linux-amd64.tar.gz > kandev-plugin-blago-linux-amd64.tar.gz.sha256
 
-      - name: Publish rolling release latest-main
+      - name: Publish release
         working-directory: plugin
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           SHA_SHORT="${GITHUB_SHA::8}"
+          ASSET_VER="kandev-plugin-blago-${PLUGIN_VERSION}.tar.gz"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" \
+                "$ASSET_VER" "${ASSET_VER}.sha256" \
+                kandev-plugin-blago-linux-amd64.tar.gz kandev-plugin-blago-linux-amd64.tar.gz.sha256 \
+                --clobber
+            else
+              gh release create "$TAG" \
+                "$ASSET_VER" "${ASSET_VER}.sha256" \
+                kandev-plugin-blago-linux-amd64.tar.gz kandev-plugin-blago-linux-amd64.tar.gz.sha256 \
+                --title "kandev-plugin-blago ${TAG}" \
+                --notes "Release ${TAG} (commit ${SHA_SHORT}) with checksums.txt for Kandev plugin install/upgrade."
+            fi
+          fi
           if gh release view latest-main >/dev/null 2>&1; then
             gh release upload latest-main \
-              kandev-plugin-blago-linux-amd64.tar.gz \
-              kandev-plugin-blago-linux-amd64.tar.gz.sha256 \
+              "$ASSET_VER" "${ASSET_VER}.sha256" \
+              kandev-plugin-blago-linux-amd64.tar.gz kandev-plugin-blago-linux-amd64.tar.gz.sha256 \
               --clobber
           else
             gh release create latest-main \
-              kandev-plugin-blago-linux-amd64.tar.gz \
-              kandev-plugin-blago-linux-amd64.tar.gz.sha256 \
+              "$ASSET_VER" "${ASSET_VER}.sha256" \
+              kandev-plugin-blago-linux-amd64.tar.gz kandev-plugin-blago-linux-amd64.tar.gz.sha256 \
               --title "kandev-plugin-blago (latest-main)" \
               --notes "Built from commit ${SHA_SHORT}"
           fi
