@@ -37,6 +37,9 @@ type BlagoPlugin struct {
 	statusSyncMu     sync.Mutex
 	statusSyncRecent map[string]statusSyncRecord
 
+	deletingMu     sync.Mutex
+	deletingIssues map[string]bool
+
 	stopBg chan struct{}
 }
 
@@ -73,6 +76,7 @@ func NewBlagoPlugin(dataDir string) (*BlagoPlugin, error) {
 		userIssues:       make(map[string][]BlagoIssue),
 		autoTitling:      make(map[string]bool),
 		statusSyncRecent: make(map[string]statusSyncRecord),
+		deletingIssues:   make(map[string]bool),
 		stopBg:           make(chan struct{}),
 	}
 	go p.backgroundSyncLoop()

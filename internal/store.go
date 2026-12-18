@@ -323,6 +323,16 @@ func (s *Store) UpdateComponentMasterTimeIssue(ctx context.Context, blagoID, iss
 	return err
 }
 
+func (s *Store) IsMasterTimeIssue(ctx context.Context, issueID string) bool {
+	issueID = strings.TrimSpace(issueID)
+	if issueID == "" {
+		return false
+	}
+	var dummy int
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM components WHERE master_time_issue_id = ? LIMIT 1`, issueID).Scan(&dummy)
+	return err == nil
+}
+
 func (s *Store) UpsertArtifact(ctx context.Context, a Artifact) error {
 	if a.ID == "" {
 		a.ID = uuid.NewString()
@@ -749,6 +759,27 @@ func (s *Store) GetComponentTaskByTaskID(ctx context.Context, taskID string) (*C
 		return nil, err
 	}
 	return &ct, nil
+}
+
+func (s *Store) DeleteTaskLinksByTaskID(ctx context.Context, taskID string) error {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM task_links WHERE task_id = ?`, taskID)
+	return err
+}
+
+func (s *Store) DeleteComponentTask(ctx context.Context, taskID string) error {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return nil
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM component_tasks WHERE task_id = ?`, taskID); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE components SET root_task_id = '' WHERE root_task_id = ?`, taskID)
+	return err
 }
 
 func (s *Store) GetActiveShift(ctx context.Context, userID string) (*MasterShift, error) {
