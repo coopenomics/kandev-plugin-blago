@@ -640,20 +640,27 @@
         const snap = useMasterTimerState();
         const me = snap.me;
         const activeTimer = snap.activeTimer;
+        const [busy, setBusy] = useState(false);
 
         const startGlobalShift = async (e) => {
           e.stopPropagation();
+          if (busy) return;
+          setBusy(true);
           try {
             const res = await callAction("blago.time.start", { component_id: "__global__" });
             timerStore.setActiveTimer(res);
             host.toast.success("Таймер смены запущен — время распределится автоматически");
           } catch (err) {
             host.toast.error(err.message || "Не удалось запустить таймер");
+          } finally {
+            setBusy(false);
           }
         };
 
         const stopActive = async (e) => {
           e.stopPropagation();
+          if (busy) return;
+          setBusy(true);
           if (activeTimer && activeTimer.active_shift) {
             try {
               const res = await callAction("blago.time.stop", {
@@ -674,10 +681,15 @@
               if (onStopped) onStopped(res);
             } catch (err) {
               host.toast.error(err.message || "Не удалось остановить смену");
+            } finally {
+              setBusy(false);
             }
             return;
           }
-          if (!activeTimer || !activeTimer.active_log) return;
+          if (!activeTimer || !activeTimer.active_log) {
+            setBusy(false);
+            return;
+          }
           try {
             await callAction("blago.time.stop", {
               component_id: activeTimer.active_log.component_blago_id,
@@ -688,6 +700,8 @@
             if (onStopped) onStopped(null);
           } catch (err) {
             host.toast.error(err.message || "Не удалось остановить таймер");
+          } finally {
+            setBusy(false);
           }
         };
 
@@ -710,6 +724,7 @@
             {
               type: "button",
               className: "kpb-chip kpb-chip-timer",
+              disabled: busy,
               title: UI.Tooltip ? undefined : fallbackTitle,
               onMouseEnter: () => timerStore.refreshIfStale(3000),
               onClick: stopActive,
@@ -796,6 +811,7 @@
             {
               type: "button",
               className: "kpb-chip",
+              disabled: busy,
               title: UI.Tooltip ? undefined : "Запустить единый таймер Мастера (время распределится пропорционально активности)",
               onClick: startGlobalShift,
             },

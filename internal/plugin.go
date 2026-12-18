@@ -240,13 +240,12 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 		for i := range projArts {
 			projArts[i].Content = ""
 		}
+		compTasks, _ := p.listHydratedComponentTasks(ctx, workspaceID, comp)
 		issues := p.getComponentIssues(ctx, actorID, compID)
 		for i := range issues {
 			issues[i].Description = ""
 		}
 		timeSummary, _ := p.GetMasterTimeSummary(ctx, compID)
-
-		compTasks, _ := p.listHydratedComponentTasks(ctx, workspaceID, comp)
 		var rootTask *pluginsdk.Task
 		if p.Host() != nil {
 			for _, ct := range compTasks {

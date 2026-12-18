@@ -105,7 +105,7 @@ func (p *BlagoPlugin) OpenOrCreateComponentTask(ctx context.Context, userID, wor
 
 	taskTitle := rawTitle
 	if taskTitle == "" {
-		taskTitle = fmt.Sprintf("[#%s] %s", comp.BlagoID, comp.Title)
+		taskTitle = truncateTaskTitle(fmt.Sprintf("[#%s] %s", comp.BlagoID, comp.Title))
 	} else {
 		taskTitle = formatTaskTitleWithIssue(comp.BlagoID, linkedIssueID, taskTitle)
 	}
@@ -331,7 +331,7 @@ func (p *BlagoPlugin) scheduleAutoTitle(componentBlagoID, taskID, candidateMsg s
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		comp, cerr := p.store.GetComponent(ctx, componentBlagoID)
 		if cerr != nil || comp == nil {
@@ -350,7 +350,7 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 	if host == nil || comp == nil || t == nil || t.ArchivedAt != nil {
 		return ""
 	}
-	defaultTitle := fmt.Sprintf("[#%s] %s", comp.BlagoID, comp.Title)
+	defaultTitle := truncateTaskTitle(fmt.Sprintf("[#%s] %s", comp.BlagoID, comp.Title))
 	if strings.TrimSpace(t.Title) != defaultTitle {
 		return ""
 	}
@@ -403,7 +403,7 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 		shortTitle = cleanGeneratedTitle(resp)
 	}
 	if shortTitle == "" {
-		shortTitle = cleanGeneratedTitle(truncateRunes(firstUserMsg, 64))
+		shortTitle = cleanGeneratedTitle(truncateRunes(firstUserMsg, 44))
 	}
 	if shortTitle == "" {
 		return ""
@@ -416,8 +416,13 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 		wfName := p.resolveWorkflowName(ctx, t.WorkspaceID, t.WorkflowID)
 		if !isFullReleaseWorkflowName(wfName) {
 			if userID := p.activeBlagoUserID(ctx); userID != "" {
-				if iid, _, ierr := p.CreateIssueInBlago(ctx, userID, t.WorkspaceID, comp.BlagoID, shortTitle, truncateRunes(firstUserMsg, 2000), false, t.ID); ierr == nil && iid != "" {
+				if iid, _, ierr := p.CreateIssueInBlago(ctx, userID, t.WorkspaceID, comp.BlagoID, shortTitle, truncateRunes(firstUserMsg, 2000), false, ""); ierr == nil && iid != "" {
 					linkedIssueID = iid
+					_ = p.store.UpsertTaskLink(ctx, TaskLink{
+						Kind:    "issue",
+						BlagoID: linkedIssueID,
+						TaskID:  t.ID,
+					})
 				}
 			}
 		}
@@ -469,19 +474,29 @@ func (p *BlagoPlugin) activeBlagoUserID(ctx context.Context) string {
 	return accts[0].UserID
 }
 
+const kandevTaskTitleMaxRunes = 60
+
+func truncateTaskTitle(s string) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= kandevTaskTitleMaxRunes {
+		return string(r)
+	}
+	return string(r[:kandevTaskTitleMaxRunes-1]) + "…"
+}
+
 func formatTaskTitleWithIssue(compID, issueID, title string) string {
 	t := strings.TrimSpace(title)
 	if issueID != "" && !strings.Contains(t, issueID) {
 		if strings.HasPrefix(t, "[#"+compID+"]") {
 			rest := strings.TrimSpace(strings.TrimPrefix(t, "[#"+compID+"]"))
-			return fmt.Sprintf("[#%s][%s] %s", compID, issueID, rest)
+			return truncateTaskTitle(fmt.Sprintf("[#%s][%s] %s", compID, issueID, rest))
 		}
-		return fmt.Sprintf("[#%s][%s] %s", compID, issueID, t)
+		return truncateTaskTitle(fmt.Sprintf("[#%s][%s] %s", compID, issueID, t))
 	}
 	if !strings.Contains(t, "#"+compID) {
-		return fmt.Sprintf("[#%s] %s", compID, t)
+		return truncateTaskTitle(fmt.Sprintf("[#%s] %s", compID, t))
 	}
-	return t
+	return truncateTaskTitle(t)
 }
 
 var (
@@ -544,7 +559,7 @@ func cleanGeneratedTitle(s string) string {
 	}
 	s = strings.Trim(s, `"'«»`+"`*#.- ")
 	s = strings.Join(strings.Fields(s), " ")
-	return truncateRunes(s, 72)
+	return truncateRunes(s, 44)
 }
 
 func (p *BlagoPlugin) createSubtaskForIssue(
@@ -573,7 +588,7 @@ func (p *BlagoPlugin) createSubtaskForIssue(
 		WorkspaceID:  workspaceID,
 		WorkflowID:   workflowID,
 		ParentID:     &parentID,
-		Title:        fmt.Sprintf("[%s] %s", iss.ID, iss.Title),
+		Title:        truncateTaskTitle(fmt.Sprintf("[%s] %s", iss.ID, iss.Title)),
 		Description:  desc,
 		StartAgent:   startAgent,
 		Repositories: repos,
@@ -919,7 +934,10 @@ func (p *BlagoPlugin) HandleTaskEvent(ctx context.Context, ev *pluginsdk.Event) 
 		candidateMsg = firstString(ev.Payload, "content")
 	}
 
-	taskID := firstString(ev.Payload, "task_id", "id")
+	taskID := firstString(ev.Payload, "task_id")
+	if taskID == "" && strings.HasPrefix(ev.EventType, "task.") {
+		taskID = firstString(ev.Payload, "id")
+	}
 	if taskID == "" {
 		if taskObj, ok := ev.Payload["task"].(map[string]any); ok {
 			taskID = firstString(taskObj, "id")
