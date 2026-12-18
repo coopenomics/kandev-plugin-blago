@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -330,7 +331,7 @@ func (p *BlagoPlugin) pushMasterTimeAsync(userID, componentID, logID string, min
 	if err != nil || comp == nil {
 		return
 	}
-	issueID := comp.MasterTimeIssueID
+	issueID := issueIDTokenRE.FindString(comp.MasterTimeIssueID)
 	if issueID == "" {
 		for _, iss := range p.getIssuesForUser(userID) {
 			if iss.ComponentID == componentID &&
@@ -343,11 +344,16 @@ func (p *BlagoPlugin) pushMasterTimeAsync(userID, componentID, logID string, min
 	if issueID == "" {
 		title := fmt.Sprintf("Управление производством: %s", comp.Title)
 		desc := "Координация и приёмка результатов интеллектуальной деятельности по компоненту."
-		createdID, cerr := tr.CreateIssue(ctx, componentID, title, desc)
+		rawOut, cerr := tr.CreateIssue(ctx, componentID, title, desc)
 		if cerr != nil {
+			log.Printf("[blago-plugin] pushMasterTimeAsync(%s): CreateIssue failed: %v", componentID, cerr)
 			return
 		}
-		issueID = createdID
+		issueID = issueIDTokenRE.FindString(rawOut)
+		if issueID == "" {
+			log.Printf("[blago-plugin] pushMasterTimeAsync(%s): could not parse issue ID from CreateIssue output: %q", componentID, rawOut)
+			return
+		}
 	}
 	if issueID != "" && issueID != comp.MasterTimeIssueID {
 		_ = p.store.UpdateComponentMasterTimeIssue(ctx, componentID, issueID)
@@ -359,15 +365,17 @@ func (p *BlagoPlugin) pushMasterTimeAsync(userID, componentID, logID string, min
 	// Find issue markdown file in user's BlagoDir, increment fact_hours (and ensure username in creators)
 	// in frontmatter only (never write time entries into the issue body), then push via blago CLI.
 	issueFile := findIssueFile(acct.BlagoDir, issueID)
-	if issueFile != "" {
-		if uerr := applyFactHoursDelta(issueFile, acct.BlagoUsername, minutes); uerr == nil {
-			if rel, rerr := filepath.Rel(acct.BlagoDir, issueFile); rerr == nil {
-				if perr := tr.PushPaths(ctx, []string{rel}); perr == nil {
-					_ = p.store.FinishMasterTimeLog(ctx, logID, issueID, time.Now().UTC().Format(time.RFC3339), minutes, note, true)
-					return
-				}
-			}
-		}
+	if issueFile == "" {
+		log.Printf("[blago-plugin] pushMasterTimeAsync(%s): issue file not found for %s in %s", componentID, issueID, acct.BlagoDir)
+	} else if uerr := applyFactHoursDelta(issueFile, acct.BlagoUsername, minutes); uerr != nil {
+		log.Printf("[blago-plugin] pushMasterTimeAsync(%s): applyFactHoursDelta(%s) failed: %v", componentID, issueFile, uerr)
+	} else if rel, rerr := filepath.Rel(acct.BlagoDir, issueFile); rerr != nil {
+		log.Printf("[blago-plugin] pushMasterTimeAsync(%s): filepath.Rel(%s) failed: %v", componentID, issueFile, rerr)
+	} else if perr := tr.PushPaths(ctx, []string{rel}); perr != nil {
+		log.Printf("[blago-plugin] pushMasterTimeAsync(%s): PushPaths(%s) failed: %v", componentID, rel, perr)
+	} else {
+		_ = p.store.FinishMasterTimeLog(ctx, logID, issueID, time.Now().UTC().Format(time.RFC3339), minutes, note, true)
+		return
 	}
 	_ = p.store.FinishMasterTimeLog(ctx, logID, issueID, time.Now().UTC().Format(time.RFC3339), minutes, note, false)
 }
