@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -31,7 +33,7 @@ jobs:
         with:
           go-version: "1.26.0"
 
-      - name: Tidy and build plugin binary (linux/amd64, CGO=0)
+      - name: Tidy, test and build plugin binary (linux/amd64, CGO=0)
         working-directory: plugin
         env:
           GOOS: linux
@@ -39,6 +41,7 @@ jobs:
           CGO_ENABLED: "0"
         run: |
           go mod tidy
+          go test -v ./...
           mkdir -p dist/server dist/ui
           go build -trimpath -ldflags="-s -w" -o dist/server/plugin-linux-amd64 .
           cp manifest.yaml dist/manifest.yaml
@@ -56,6 +59,7 @@ jobs:
           sha256sum kandev-plugin-blago-linux-amd64.tar.gz > kandev-plugin-blago-linux-amd64.tar.gz.sha256
 
       - name: Publish release
+        if: github.event_name != 'pull_request'
         working-directory: plugin
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -91,7 +95,7 @@ jobs:
           fi
 
       - name: Trigger Semaphore deploy webhook
-        if: github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           WEBHOOK_URL: ${{ secrets.SEMAPHORE_PLUGIN_BLAGO_WEBHOOK_URL }}
         run: |

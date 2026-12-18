@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -704,54 +705,237 @@ func buildComponentTaskDescription(comp *Component, projectTitle string) string 
 	return b.String()
 }
 
-var frontmatterStatusRE = regexp.MustCompile(`(?m)^status:\s*.*$`)
+var (
+	frontmatterStatusRE = regexp.MustCompile(`(?m)^status:\s*.*$`)
+	bracketedIssueIDRE  = regexp.MustCompile(`\[([A-Z0-9]{2,6}-\d+)\]`)
+)
 
-func (p *BlagoPlugin) UpdateIssueStatusInBlago(ctx context.Context, userID, issueID, newStatus string) error {
-	newStatus = strings.ToUpper(strings.TrimSpace(newStatus))
-	if newStatus == "" {
-		return errors.New("status обязателен")
+type IssueStatusUpdateOptions struct {
+	// AllowDoneFallback falls back from DONE to ON_REVIEW when the Blagorost server
+	// rejects DONE due to role permissions (e.g. Submaster/executor without Master rights).
+	AllowDoneFallback bool
+	// IgnoreForbiddenError suppresses permission errors when even the fallback status
+	// cannot be set by this user role (used for background automatic event sync).
+	IgnoreForbiddenError bool
+}
+
+type IssueStatusUpdateResult struct {
+	RequestedStatus string
+	AppliedStatus   string
+	FellBack        bool
+	Skipped         bool
+	Reason          string
+}
+
+func (p *BlagoPlugin) setCachedIssueStatus(userID, issueID, status string) {
+	if status == "" {
+		return
 	}
-	tr, acct, err := p.getUserTransport(userID)
-	if err != nil {
-		return err
-	}
-	issueFile := findIssueFile(acct.BlagoDir, issueID)
-	if issueFile == "" {
-		return fmt.Errorf("файл задачи %s не найден в кэше Благороста", issueID)
-	}
-	raw, err := os.ReadFile(issueFile)
-	if err != nil {
-		return err
-	}
-	updated := frontmatterStatusRE.ReplaceAllString(string(raw), "status: "+newStatus)
-	if updated == string(raw) {
-		return nil
-	}
-	if err := os.WriteFile(issueFile, []byte(updated), 0o644); err != nil {
-		return err
-	}
-	// Update in-memory cache immediately
 	p.issuesMu.Lock()
 	if list, ok := p.userIssues[userID]; ok {
 		for i := range list {
 			if list[i].ID == issueID {
-				list[i].Status = newStatus
+				list[i].Status = status
 			}
 		}
 		p.userIssues[userID] = list
 	}
 	p.issuesMu.Unlock()
+}
 
+func (p *BlagoPlugin) UpdateIssueStatusInBlago(ctx context.Context, userID, issueID, newStatus string) error {
+	_, err := p.UpdateIssueStatusInBlagoWithResult(ctx, userID, issueID, newStatus, IssueStatusUpdateOptions{
+		AllowDoneFallback:    true,
+		IgnoreForbiddenError: true,
+	})
+	return err
+}
+
+func (p *BlagoPlugin) UpdateIssueStatusInBlagoWithResult(
+	ctx context.Context,
+	userID, issueID, newStatus string,
+	opts IssueStatusUpdateOptions,
+) (*IssueStatusUpdateResult, error) {
+	target := normalizeBlagoIssueStatus(newStatus)
+	if target == "" {
+		return nil, fmt.Errorf("некорректный статус задачи Благороста: %q", newStatus)
+	}
+	tr, acct, err := p.getUserTransport(userID)
+	if err != nil {
+		return nil, err
+	}
+	issueFile := findIssueFile(acct.BlagoDir, issueID)
+	if issueFile == "" {
+		return nil, fmt.Errorf("файл задачи %s не найден в кэше Благороста", issueID)
+	}
 	rel, err := filepath.Rel(acct.BlagoDir, issueFile)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	go func() {
-		pctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		_ = tr.PushPaths(pctx, []string{rel})
-	}()
-	return nil
+
+	res := &IssueStatusUpdateResult{
+		RequestedStatus: target,
+		AppliedStatus:   target,
+	}
+
+	opErr := tr.Run(ctx, func(opCtx context.Context, runCLI func(args ...string) (string, error)) error {
+		prevRaw, rerr := os.ReadFile(issueFile)
+		if rerr != nil {
+			return rerr
+		}
+		prevStatus := normalizeBlagoIssueStatus(extractFrontmatterStatus(prevRaw))
+		rawStatus := extractFrontmatterStatus(prevRaw)
+		if rawStatus == target {
+			res.AppliedStatus = target
+			res.Skipped = true
+			p.setCachedIssueStatus(userID, issueID, target)
+			return nil
+		}
+
+		tryPushStatus := func(status string) error {
+			updated := replaceFrontmatterStatus(string(prevRaw), status)
+			if err := os.WriteFile(issueFile, []byte(updated), 0o644); err != nil {
+				return err
+			}
+			_, _ = runCLI("remove", "--all")
+			if _, err := runCLI("add", rel); err != nil {
+				return err
+			}
+			if _, err := runCLI("push"); err != nil {
+				_, _ = runCLI("remove", rel)
+				return err
+			}
+			return nil
+		}
+
+		rollback := func() {
+			_ = os.WriteFile(issueFile, prevRaw, 0o644)
+			_, _ = runCLI("remove", rel)
+			if prevStatus != "" {
+				p.setCachedIssueStatus(userID, issueID, prevStatus)
+			}
+		}
+
+		if err := tryPushStatus(target); err == nil {
+			res.AppliedStatus = target
+			p.setCachedIssueStatus(userID, issueID, target)
+			return nil
+		} else {
+			if target == "DONE" && opts.AllowDoneFallback && isBlagoStatusPermissionError(err) {
+				if rawStatus == "ON_REVIEW" {
+					rollback()
+					res.AppliedStatus = "ON_REVIEW"
+					res.FellBack = true
+					res.Reason = "DONE доступен только Мастеру, оставлен статус ON_REVIEW"
+					p.setCachedIssueStatus(userID, issueID, "ON_REVIEW")
+					log.Printf("kandev-plugin-blago: issue %s: DONE forbidden for user %s, keeping ON_REVIEW", issueID, userID)
+					return nil
+				}
+				fbErr := tryPushStatus("ON_REVIEW")
+				if fbErr == nil {
+					res.AppliedStatus = "ON_REVIEW"
+					res.FellBack = true
+					res.Reason = "DONE доступен только Мастеру, выполнен перевод в ON_REVIEW"
+					p.setCachedIssueStatus(userID, issueID, "ON_REVIEW")
+					log.Printf("kandev-plugin-blago: issue %s: DONE forbidden for user %s, transitioned to ON_REVIEW", issueID, userID)
+					return nil
+				}
+				rollback()
+				if opts.IgnoreForbiddenError && isBlagoStatusPermissionError(fbErr) {
+					res.AppliedStatus = prevStatus
+					res.FellBack = true
+					res.Skipped = true
+					res.Reason = "недостаточно прав для смены статуса задачи в Благоросте"
+					log.Printf("kandev-plugin-blago: issue %s: ON_REVIEW fallback also forbidden for user %s (%v), keeping %s", issueID, userID, fbErr, prevStatus)
+					return nil
+				}
+				return fbErr
+			}
+
+			rollback()
+			if opts.IgnoreForbiddenError && isBlagoStatusPermissionError(err) {
+				res.AppliedStatus = prevStatus
+				res.Skipped = true
+				res.Reason = "недостаточно прав для смены статуса задачи в Благоросте"
+				log.Printf("kandev-plugin-blago: issue %s: status %s forbidden for user %s (%v), keeping %s", issueID, target, userID, err, prevStatus)
+				return nil
+			}
+			return err
+		}
+	})
+	if opErr != nil {
+		return res, opErr
+	}
+	return res, nil
+}
+
+func extractFrontmatterStatus(raw []byte) string {
+	meta, _ := parseFrontmatter(raw)
+	return strings.ToUpper(strings.TrimSpace(metaStr(meta, "status")))
+}
+
+func replaceFrontmatterStatus(raw, newStatus string) string {
+	bom := ""
+	body := raw
+	if strings.HasPrefix(body, "\xEF\xBB\xBF") {
+		bom = "\xEF\xBB\xBF"
+		body = body[3:]
+	}
+	var startLen int
+	var lineSep string
+	switch {
+	case strings.HasPrefix(body, "---\n"):
+		startLen = 4
+		lineSep = "\n"
+	case strings.HasPrefix(body, "---\r\n"):
+		startLen = 5
+		lineSep = "\r\n"
+	default:
+		return raw
+	}
+	rest := body[startLen:]
+	endIdx := strings.Index(rest, "\n---")
+	if endIdx < 0 {
+		return raw
+	}
+	fm := rest[:endIdx]
+	tail := rest[endIdx:]
+	if frontmatterStatusRE.MatchString(fm) {
+		fm = frontmatterStatusRE.ReplaceAllString(fm, "status: "+newStatus)
+	} else {
+		if fm != "" && !strings.HasSuffix(fm, "\n") {
+			fm += lineSep
+		}
+		fm += "status: " + newStatus
+	}
+	return bom + body[:startLen] + fm + tail
+}
+
+func isBlagoStatusPermissionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	markers := []string{
+		"capital_issue_set_done_forbidden",
+		"capital_issue_set_on_review_forbidden",
+		"capital_issue_status_change_forbidden",
+		"capital_issue_status_transition_forbidden",
+		"только мастер проекта может устанавливать статус",
+		"у вас нет прав на изменение статуса задачи",
+		"запрещен для вашей роли",
+		"запрещён для вашей роли",
+		"недостаточно прав",
+		"forbidden",
+		"status code 403",
+		"http 403",
+	}
+	for _, m := range markers {
+		if strings.Contains(msg, m) {
+			return true
+		}
+	}
+	return false
 }
 
 var issueIDTokenRE = regexp.MustCompile(`\b[A-Z0-9]{2,6}-\d+\b`)
@@ -1005,42 +1189,355 @@ func (p *BlagoPlugin) HandleTaskEvent(ctx context.Context, ev *pluginsdk.Event) 
 			}
 		}
 	}
-	if !strings.HasPrefix(ev.EventType, "task.") || err != nil || link == nil || link.Kind != "issue" {
+	if ev.EventType != "task.moved" && ev.EventType != "task.state_changed" {
 		return nil
 	}
-	state := firstString(ev.Payload, "state", "new_state", "to_state")
-	if state == "" {
-		if taskObj, ok := ev.Payload["task"].(map[string]any); ok {
-			state = firstString(taskObj, "state")
-		}
-	}
-	blagoStatus := mapKandevStateToBlago(state)
-	if blagoStatus == "" {
-		return nil
-	}
-	accounts, err := p.store.ListActiveUserAccounts(ctx)
-	if err != nil || len(accounts) == 0 {
-		return nil
-	}
-	_ = p.UpdateIssueStatusInBlago(ctx, accounts[0].UserID, link.BlagoID, blagoStatus)
+	job := extractTaskStatusSyncJob(ev, taskID)
+	p.scheduleTaskStatusSync(job)
 	return nil
 }
 
-func mapKandevStateToBlago(state string) string {
-	switch strings.ToLower(strings.TrimSpace(state)) {
-	case "completed", "done":
-		return "DONE"
-	case "in_progress", "running", "working", "started":
-		return "IN_PROGRESS"
-	case "review", "in_review":
-		return "IN_REVIEW"
-	case "cancelled", "canceled":
-		return "CANCELLED"
-	case "backlog", "todo", "pending":
+type taskStatusSyncJob struct {
+	EventType      string
+	TaskID         string
+	State          string
+	WorkflowID     string
+	WorkflowStepID string
+	Title          string
+	ActorUserID    string
+	AssigneeUserID string
+}
+
+func extractTaskStatusSyncJob(ev *pluginsdk.Event, taskID string) taskStatusSyncJob {
+	job := taskStatusSyncJob{
+		EventType:      ev.EventType,
+		TaskID:         taskID,
+		State:          firstString(ev.Payload, "new_state", "to_state", "state"),
+		WorkflowID:     firstString(ev.Payload, "to_workflow_id", "workflow_id"),
+		WorkflowStepID: firstString(ev.Payload, "to_step_id", "workflow_step_id"),
+		Title:          firstString(ev.Payload, "title"),
+		ActorUserID:    firstString(ev.Payload, "actor_id", "user_id"),
+		AssigneeUserID: firstString(ev.Payload, "assignee_user_id"),
+	}
+	if taskObj, ok := ev.Payload["task"].(map[string]any); ok {
+		if job.State == "" {
+			job.State = firstString(taskObj, "state")
+		}
+		if job.WorkflowID == "" {
+			job.WorkflowID = firstString(taskObj, "workflow_id")
+		}
+		if job.WorkflowStepID == "" {
+			job.WorkflowStepID = firstString(taskObj, "workflow_step_id")
+		}
+		if job.Title == "" {
+			job.Title = firstString(taskObj, "title")
+		}
+		if job.AssigneeUserID == "" {
+			job.AssigneeUserID = firstString(taskObj, "assignee_user_id")
+		}
+	}
+	return job
+}
+
+func (p *BlagoPlugin) scheduleTaskStatusSync(job taskStatusSyncJob) {
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		p.runTaskStatusSync(bgCtx, job)
+	}()
+}
+
+func (p *BlagoPlugin) runTaskStatusSync(ctx context.Context, job taskStatusSyncJob) {
+	var fetchedTask *pluginsdk.Task
+	fetchTask := func() *pluginsdk.Task {
+		if fetchedTask != nil || p.Host() == nil {
+			return fetchedTask
+		}
+		if t, err := p.Host().Tasks().Get(ctx, job.TaskID); err == nil && t != nil {
+			fetchedTask = t
+		}
+		return fetchedTask
+	}
+
+	workflowID := job.WorkflowID
+	stepID := job.WorkflowStepID
+	state := job.State
+	if (workflowID == "" || stepID == "" || state == "") && p.Host() != nil {
+		if t := fetchTask(); t != nil {
+			if workflowID == "" {
+				workflowID = t.WorkflowID
+			}
+			if stepID == "" {
+				stepID = t.WorkflowStepID
+			}
+			if state == "" {
+				state = t.State
+			}
+		}
+	}
+
+	stepName := p.resolveWorkflowStepName(ctx, workflowID, stepID)
+	blagoStatus := mapKandevTransitionToBlago(job.EventType, state, stepName)
+	if blagoStatus == "" {
+		return
+	}
+
+	issueID, fromLink := p.resolveTaskBlagoIssueID(ctx, job.TaskID, job.Title, fetchTask)
+	if issueID == "" {
+		return
+	}
+
+	createdBy := ""
+	if fetchedTask != nil {
+		createdBy = fetchedTask.CreatedBy
+	}
+	userID, err := p.resolveBlagoUserForIssue(ctx, issueID, job.ActorUserID, job.AssigneeUserID, createdBy)
+	if err != nil {
+		return
+	}
+
+	// Persist discovered title/metadata link once validated against a real Blagorost issue file
+	if !fromLink {
+		_ = p.store.UpsertTaskLink(ctx, TaskLink{
+			Kind:    "issue",
+			BlagoID: issueID,
+			TaskID:  job.TaskID,
+		})
+	}
+
+	if p.shouldSkipRecentStatusSync(userID, issueID, blagoStatus) {
+		return
+	}
+
+	res, err := p.UpdateIssueStatusInBlagoWithResult(ctx, userID, issueID, blagoStatus, IssueStatusUpdateOptions{
+		AllowDoneFallback:    true,
+		IgnoreForbiddenError: true,
+	})
+	if err != nil {
+		p.clearRecentStatusSync(userID, issueID, blagoStatus)
+		log.Printf("kandev-plugin-blago: sync task %s -> issue %s (%s) failed: %v", job.TaskID, issueID, blagoStatus, err)
+		return
+	}
+	if res != nil && !res.Skipped {
+		log.Printf("kandev-plugin-blago: synced task %s (%s, step=%q, state=%q) -> issue %s: %s (fallback=%v)",
+			job.TaskID, job.EventType, stepName, state, issueID, res.AppliedStatus, res.FellBack)
+	}
+}
+
+func (p *BlagoPlugin) resolveWorkflowStepName(ctx context.Context, workflowID, stepID string) string {
+	host := p.Host()
+	if host == nil || workflowID == "" || stepID == "" {
+		return ""
+	}
+	steps, err := host.Workflows().ListSteps(ctx, workflowID)
+	if err != nil {
+		return ""
+	}
+	for _, s := range steps {
+		if s.ID == stepID {
+			return s.Name
+		}
+	}
+	return ""
+}
+
+func (p *BlagoPlugin) resolveTaskBlagoIssueID(
+	ctx context.Context,
+	taskID, eventTitle string,
+	fetchTask func() *pluginsdk.Task,
+) (issueID string, fromLink bool) {
+	if link, err := p.store.GetIssueLinkByTaskID(ctx, taskID); err == nil && link != nil && strings.TrimSpace(link.BlagoID) != "" {
+		return strings.TrimSpace(link.BlagoID), true
+	}
+	if id := extractIssueIDFromTitle(eventTitle); id != "" {
+		return id, false
+	}
+	if t := fetchTask(); t != nil {
+		if id := extractIssueIDFromMetadata(t.Metadata); id != "" {
+			return id, false
+		}
+		if id := extractIssueIDFromTitle(t.Title); id != "" {
+			return id, false
+		}
+	}
+	return "", false
+}
+
+func extractIssueIDFromTitle(title string) string {
+	matches := bracketedIssueIDRE.FindStringSubmatch(title)
+	if len(matches) >= 2 {
+		return strings.TrimSpace(matches[1])
+	}
+	return ""
+}
+
+func extractIssueIDFromMetadata(meta map[string]any) string {
+	if len(meta) == 0 {
+		return ""
+	}
+	if id := firstString(meta, "blago_issue_id"); id != "" {
+		return id
+	}
+	if nested, ok := meta["plugin:kandev-plugin-blago"].(map[string]any); ok {
+		if id := firstString(nested, "blago_issue_id"); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+func (p *BlagoPlugin) resolveBlagoUserForIssue(ctx context.Context, issueID string, candidateUserIDs ...string) (string, error) {
+	accounts, err := p.store.ListActiveUserAccounts(ctx)
+	if err != nil || len(accounts) == 0 {
+		return "", errors.New("нет активного аккаунта Благороста")
+	}
+	byID := make(map[string]UserAccount, len(accounts))
+	for _, a := range accounts {
+		byID[a.UserID] = a
+	}
+	seen := map[string]bool{}
+	for _, cid := range candidateUserIDs {
+		cid = strings.TrimSpace(cid)
+		if cid == "" || seen[cid] {
+			continue
+		}
+		seen[cid] = true
+		if acct, ok := byID[cid]; ok && findIssueFile(acct.BlagoDir, issueID) != "" {
+			return acct.UserID, nil
+		}
+	}
+	for _, acct := range accounts {
+		if findIssueFile(acct.BlagoDir, issueID) != "" {
+			return acct.UserID, nil
+		}
+	}
+	return "", fmt.Errorf("файл задачи %s не найден в кэше Благороста", issueID)
+}
+
+const statusSyncDedupWindow = 15 * time.Second
+
+func (p *BlagoPlugin) shouldSkipRecentStatusSync(userID, issueID, targetStatus string) bool {
+	key := userID + ":" + issueID
+	now := time.Now()
+	p.statusSyncMu.Lock()
+	defer p.statusSyncMu.Unlock()
+	if p.statusSyncRecent == nil {
+		p.statusSyncRecent = make(map[string]statusSyncRecord)
+	}
+	if prev, ok := p.statusSyncRecent[key]; ok {
+		if prev.status == targetStatus && now.Sub(prev.at) < statusSyncDedupWindow {
+			return true
+		}
+	}
+	p.statusSyncRecent[key] = statusSyncRecord{status: targetStatus, at: now}
+	return false
+}
+
+func (p *BlagoPlugin) clearRecentStatusSync(userID, issueID, targetStatus string) {
+	key := userID + ":" + issueID
+	p.statusSyncMu.Lock()
+	defer p.statusSyncMu.Unlock()
+	if prev, ok := p.statusSyncRecent[key]; ok && prev.status == targetStatus {
+		delete(p.statusSyncRecent, key)
+	}
+}
+
+func normalizeBlagoIssueStatus(status string) string {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "BACKLOG":
+		return "BACKLOG"
+	case "TODO", "PENDING":
 		return "TODO"
+	case "IN_PROGRESS", "RUNNING", "WORKING", "STARTED":
+		return "IN_PROGRESS"
+	case "ON_REVIEW", "IN_REVIEW", "REVIEW":
+		return "ON_REVIEW"
+	case "DONE", "COMPLETED", "FINISHED":
+		return "DONE"
+	case "CANCELED", "CANCELLED":
+		return "CANCELED"
 	default:
 		return ""
 	}
+}
+
+func mapKandevStateToBlago(state string) string {
+	return normalizeBlagoIssueStatus(state)
+}
+
+func isDoneStepName(stepName string) bool {
+	low := strings.ToLower(strings.TrimSpace(stepName))
+	if low == "" {
+		return false
+	}
+	return low == "done" ||
+		low == "готово" ||
+		low == "выполнено" ||
+		low == "завершено" ||
+		low == "completed" ||
+		strings.HasPrefix(low, "готово ") ||
+		strings.HasPrefix(low, "done ")
+}
+
+func isCanceledStepName(stepName string) bool {
+	low := strings.ToLower(strings.TrimSpace(stepName))
+	if low == "" {
+		return false
+	}
+	return strings.Contains(low, "cancel") || strings.Contains(low, "отмен")
+}
+
+func isReviewStepName(stepName string) bool {
+	low := strings.ToLower(strings.TrimSpace(stepName))
+	if low == "" {
+		return false
+	}
+	return strings.Contains(low, "review") ||
+		strings.Contains(low, "ревью") ||
+		strings.Contains(low, "аудит") ||
+		strings.Contains(low, "одобрен") ||
+		strings.Contains(low, "проверк")
+}
+
+func isBacklogStepName(stepName string) bool {
+	low := strings.ToLower(strings.TrimSpace(stepName))
+	if low == "" {
+		return false
+	}
+	return strings.Contains(low, "backlog") || strings.Contains(low, "бэклог")
+}
+
+func mapKandevTransitionToBlago(eventType, state, stepName string) string {
+	stateNorm := mapKandevStateToBlago(state)
+
+	if stateNorm == "DONE" || isDoneStepName(stepName) {
+		return "DONE"
+	}
+	if stateNorm == "CANCELED" || isCanceledStepName(stepName) {
+		return "CANCELED"
+	}
+	if stateNorm == "ON_REVIEW" || isReviewStepName(stepName) {
+		return "ON_REVIEW"
+	}
+	if eventType == "task.moved" && strings.TrimSpace(stepName) != "" {
+		if isBacklogStepName(stepName) {
+			return "BACKLOG"
+		}
+		return "IN_PROGRESS"
+	}
+	if stateNorm == "IN_PROGRESS" {
+		return "IN_PROGRESS"
+	}
+	if stateNorm == "TODO" {
+		if isBacklogStepName(stepName) {
+			return "BACKLOG"
+		}
+		if strings.TrimSpace(stepName) != "" {
+			return "IN_PROGRESS"
+		}
+		return "TODO"
+	}
+	return ""
 }
 
 func isClosedBlagoStatus(status string) bool {

@@ -477,7 +477,7 @@ func findIssueFile(blagoDir, issueID string) string {
 		if !strings.Contains(path, string(filepath.Separator)+"issues"+string(filepath.Separator)) {
 			return nil
 		}
-		if strings.HasPrefix(d.Name(), issueID) || strings.Contains(d.Name(), issueID) {
+		if strings.HasPrefix(d.Name(), issueID+"-") || d.Name() == issueID+".md" {
 			found = path
 			return filepath.SkipAll
 		}

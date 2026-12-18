@@ -1165,11 +1165,19 @@
 
         const handleIssueStatus = async (issueId, status) => {
           try {
-            await callAction("blago.issue.status", { issue_id: issueId, status });
-            host.toast.success(`Статус ${issueId} обновлён на ${status}`);
+            const res = await callAction("blago.issue.status", { issue_id: issueId, status });
+            const applied = (res && res.applied_status) || status;
+            if (res && res.fallback) {
+              host.toast.info(`Статус ${issueId} переведён в ${applied} (DONE доступен только Мастеру)`);
+            } else {
+              host.toast.success(`Статус ${issueId} обновлён на ${applied}`);
+            }
             loadComponent(selectedCompId);
+            return applied;
           } catch (err) {
             host.toast.error(err.message || "Ошибка обновления статуса");
+            loadComponent(selectedCompId);
+            return null;
           }
         };
 
@@ -1547,7 +1555,7 @@
                                               value: iss.status || "TODO",
                                               onChange: (e) => handleIssueStatus(iss.id, e.target.value),
                                             },
-                                            ["TODO", "IN_PROGRESS", "IN_REVIEW", "DONE", "CANCELLED"].map((st) => h("option", { key: st, value: st }, st))
+                                            ["BACKLOG", "TODO", "IN_PROGRESS", "ON_REVIEW", "DONE", "CANCELED"].map((st) => h("option", { key: st, value: st }, st))
                                           )
                                         ),
                                         h(
@@ -1828,13 +1836,15 @@
                         className: "kpb-select",
                         style: { width: "160px" },
                         value: selIssue.status || "TODO",
-                        onChange: (e) => {
+                        onChange: async (e) => {
                           const st = e.target.value;
-                          setSelIssue(Object.assign({}, selIssue, { status: st }));
-                          handleIssueStatus(selIssue.id, st);
+                          const applied = await handleIssueStatus(selIssue.id, st);
+                          if (applied) {
+                            setSelIssue(Object.assign({}, selIssue, { status: applied }));
+                          }
                         },
                       },
-                      ["TODO", "IN_PROGRESS", "IN_REVIEW", "DONE", "CANCELLED"].map((st) => h("option", { key: st, value: st }, st))
+                      ["BACKLOG", "TODO", "IN_PROGRESS", "ON_REVIEW", "DONE", "CANCELED"].map((st) => h("option", { key: st, value: st }, st))
                     ),
                     selIssue.subtask_id
                       ? h("button", { className: "kpb-btn kpb-btn-primary kpb-btn-sm", onClick: () => { setSelIssue(null); host.navigate(`/tasks/${selIssue.subtask_id}`); } }, "Открыть →")
