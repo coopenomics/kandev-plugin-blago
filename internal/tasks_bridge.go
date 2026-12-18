@@ -816,52 +816,77 @@ func (p *BlagoPlugin) UpdateIssueStatusInBlagoWithResult(
 			}
 		}
 
-		if err := tryPushStatus(target); err == nil {
+		pushErr := tryPushStatus(target)
+		if pushErr != nil && isBlagoConflictError(pushErr) {
+			// Refresh the single stale issue file from server and retry once
+			if _, restErr := runCLI("restore", rel); restErr == nil {
+				if refreshedPath := findIssueFile(acct.BlagoDir, issueID); refreshedPath != "" {
+					issueFile = refreshedPath
+					if newRel, rerr := filepath.Rel(acct.BlagoDir, issueFile); rerr == nil {
+						rel = newRel
+					}
+				}
+				if freshRaw, rerr := os.ReadFile(issueFile); rerr == nil {
+					prevRaw = freshRaw
+					rawStatus = extractFrontmatterStatus(prevRaw)
+					prevStatus = normalizeBlagoIssueStatus(rawStatus)
+					if rawStatus == target {
+						res.AppliedStatus = target
+						res.Skipped = true
+						p.setCachedIssueStatus(userID, issueID, target)
+						return nil
+					}
+					pushErr = tryPushStatus(target)
+				}
+			}
+		}
+
+		if pushErr == nil {
 			res.AppliedStatus = target
 			p.setCachedIssueStatus(userID, issueID, target)
 			return nil
-		} else {
-			if target == "DONE" && opts.AllowDoneFallback && isBlagoStatusPermissionError(err) {
-				if rawStatus == "ON_REVIEW" {
-					rollback()
-					res.AppliedStatus = "ON_REVIEW"
-					res.FellBack = true
-					res.Reason = "DONE доступен только Мастеру, оставлен статус ON_REVIEW"
-					p.setCachedIssueStatus(userID, issueID, "ON_REVIEW")
-					log.Printf("kandev-plugin-blago: issue %s: DONE forbidden for user %s, keeping ON_REVIEW", issueID, userID)
-					return nil
-				}
-				fbErr := tryPushStatus("ON_REVIEW")
-				if fbErr == nil {
-					res.AppliedStatus = "ON_REVIEW"
-					res.FellBack = true
-					res.Reason = "DONE доступен только Мастеру, выполнен перевод в ON_REVIEW"
-					p.setCachedIssueStatus(userID, issueID, "ON_REVIEW")
-					log.Printf("kandev-plugin-blago: issue %s: DONE forbidden for user %s, transitioned to ON_REVIEW", issueID, userID)
-					return nil
-				}
-				rollback()
-				if opts.IgnoreForbiddenError && isBlagoStatusPermissionError(fbErr) {
-					res.AppliedStatus = prevStatus
-					res.FellBack = true
-					res.Skipped = true
-					res.Reason = "недостаточно прав для смены статуса задачи в Благоросте"
-					log.Printf("kandev-plugin-blago: issue %s: ON_REVIEW fallback also forbidden for user %s (%v), keeping %s", issueID, userID, fbErr, prevStatus)
-					return nil
-				}
-				return fbErr
-			}
+		}
 
-			rollback()
-			if opts.IgnoreForbiddenError && isBlagoStatusPermissionError(err) {
-				res.AppliedStatus = prevStatus
-				res.Skipped = true
-				res.Reason = "недостаточно прав для смены статуса задачи в Благоросте"
-				log.Printf("kandev-plugin-blago: issue %s: status %s forbidden for user %s (%v), keeping %s", issueID, target, userID, err, prevStatus)
+		if target == "DONE" && opts.AllowDoneFallback && isBlagoStatusPermissionError(pushErr) {
+			if rawStatus == "ON_REVIEW" {
+				rollback()
+				res.AppliedStatus = "ON_REVIEW"
+				res.FellBack = true
+				res.Reason = "DONE доступен только Мастеру, оставлен статус ON_REVIEW"
+				p.setCachedIssueStatus(userID, issueID, "ON_REVIEW")
+				log.Printf("kandev-plugin-blago: issue %s: DONE forbidden for user %s, keeping ON_REVIEW", issueID, userID)
 				return nil
 			}
-			return err
+			fbErr := tryPushStatus("ON_REVIEW")
+			if fbErr == nil {
+				res.AppliedStatus = "ON_REVIEW"
+				res.FellBack = true
+				res.Reason = "DONE доступен только Мастеру, выполнен перевод в ON_REVIEW"
+				p.setCachedIssueStatus(userID, issueID, "ON_REVIEW")
+				log.Printf("kandev-plugin-blago: issue %s: DONE forbidden for user %s, transitioned to ON_REVIEW", issueID, userID)
+				return nil
+			}
+			rollback()
+			if opts.IgnoreForbiddenError && isBlagoStatusPermissionError(fbErr) {
+				res.AppliedStatus = prevStatus
+				res.FellBack = true
+				res.Skipped = true
+				res.Reason = "недостаточно прав для смены статуса задачи в Благоросте"
+				log.Printf("kandev-plugin-blago: issue %s: ON_REVIEW fallback also forbidden for user %s (%v), keeping %s", issueID, userID, fbErr, prevStatus)
+				return nil
+			}
+			return fbErr
 		}
+
+		rollback()
+		if opts.IgnoreForbiddenError && isBlagoStatusPermissionError(pushErr) {
+			res.AppliedStatus = prevStatus
+			res.Skipped = true
+			res.Reason = "недостаточно прав для смены статуса задачи в Благоросте"
+			log.Printf("kandev-plugin-blago: issue %s: status %s forbidden for user %s (%v), keeping %s", issueID, target, userID, pushErr, prevStatus)
+			return nil
+		}
+		return pushErr
 	})
 	if opErr != nil {
 		return res, opErr
@@ -929,6 +954,25 @@ func isBlagoStatusPermissionError(err error) bool {
 		"forbidden",
 		"status code 403",
 		"http 403",
+	}
+	for _, m := range markers {
+		if strings.Contains(msg, m) {
+			return true
+		}
+	}
+	return false
+}
+
+func isBlagoConflictError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	markers := []string{
+		"content_conflict",
+		"конфликт редакций",
+		"base_rev",
+		"не совпадает с каноническим путём",
 	}
 	for _, m := range markers {
 		if strings.Contains(msg, m) {
@@ -1282,17 +1326,8 @@ func (p *BlagoPlugin) runTaskStatusSync(ctx context.Context, job taskStatusSyncJ
 		return
 	}
 
-	issueID, fromLink := p.resolveTaskBlagoIssueID(ctx, job.TaskID, job.Title, fetchTask)
-	if issueID == "" {
-		return
-	}
-
-	createdBy := ""
-	if fetchedTask != nil {
-		createdBy = fetchedTask.CreatedBy
-	}
-	userID, err := p.resolveBlagoUserForIssue(ctx, issueID, job.ActorUserID, job.AssigneeUserID, createdBy)
-	if err != nil {
+	issueID, userID, fromLink := p.resolveTaskIssueAndUser(ctx, job, fetchTask)
+	if issueID == "" || userID == "" {
 		return
 	}
 
@@ -1341,34 +1376,80 @@ func (p *BlagoPlugin) resolveWorkflowStepName(ctx context.Context, workflowID, s
 	return ""
 }
 
-func (p *BlagoPlugin) resolveTaskBlagoIssueID(
+func (p *BlagoPlugin) resolveTaskIssueAndUser(
 	ctx context.Context,
-	taskID, eventTitle string,
+	job taskStatusSyncJob,
 	fetchTask func() *pluginsdk.Task,
-) (issueID string, fromLink bool) {
-	if link, err := p.store.GetIssueLinkByTaskID(ctx, taskID); err == nil && link != nil && strings.TrimSpace(link.BlagoID) != "" {
-		return strings.TrimSpace(link.BlagoID), true
+) (issueID, userID string, fromLink bool) {
+	accounts, err := p.store.ListActiveUserAccounts(ctx)
+	if err != nil || len(accounts) == 0 {
+		return "", "", false
 	}
-	if id := extractIssueIDFromTitle(eventTitle); id != "" {
-		return id, false
+
+	createdBy := ""
+	candidateUsers := func() []string {
+		if len(accounts) > 1 && job.ActorUserID == "" && job.AssigneeUserID == "" && createdBy == "" {
+			if t := fetchTask(); t != nil {
+				createdBy = t.CreatedBy
+			}
+		}
+		return []string{job.ActorUserID, job.AssigneeUserID, createdBy}
 	}
+
+	// 1. Authoritative link in SQLite task_links
+	if link, lerr := p.store.GetIssueLinkByTaskID(ctx, job.TaskID); lerr == nil && link != nil && strings.TrimSpace(link.BlagoID) != "" {
+		bid := strings.TrimSpace(link.BlagoID)
+		if uid := pickBlagoUserForIssue(accounts, bid, candidateUsers()...); uid != "" {
+			return bid, uid, true
+		}
+		return "", "", false
+	}
+
+	// 2. Structured task metadata (blago_issue_id), then all bracketed tokens from title
+	candidates := make([]string, 0, 4)
+	seen := map[string]bool{}
+	addCandidate := func(id string) {
+		id = strings.TrimSpace(id)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			candidates = append(candidates, id)
+		}
+	}
+
 	if t := fetchTask(); t != nil {
-		if id := extractIssueIDFromMetadata(t.Metadata); id != "" {
-			return id, false
-		}
-		if id := extractIssueIDFromTitle(t.Title); id != "" {
-			return id, false
+		createdBy = t.CreatedBy
+		addCandidate(extractIssueIDFromMetadata(t.Metadata))
+		for _, id := range extractIssueIDsFromTitle(t.Title) {
+			addCandidate(id)
 		}
 	}
-	return "", false
+	for _, id := range extractIssueIDsFromTitle(job.Title) {
+		addCandidate(id)
+	}
+
+	users := candidateUsers()
+	for _, cid := range candidates {
+		if uid := pickBlagoUserForIssue(accounts, cid, users...); uid != "" {
+			return cid, uid, false
+		}
+	}
+	return "", "", false
 }
 
-func extractIssueIDFromTitle(title string) string {
-	matches := bracketedIssueIDRE.FindStringSubmatch(title)
-	if len(matches) >= 2 {
-		return strings.TrimSpace(matches[1])
+func extractIssueIDsFromTitle(title string) []string {
+	matches := bracketedIssueIDRE.FindAllStringSubmatch(title, -1)
+	if len(matches) == 0 {
+		return nil
 	}
-	return ""
+	out := make([]string, 0, len(matches))
+	for _, m := range matches {
+		if len(m) >= 2 {
+			if id := strings.TrimSpace(m[1]); id != "" {
+				out = append(out, id)
+			}
+		}
+	}
+	return out
 }
 
 func extractIssueIDFromMetadata(meta map[string]any) string {
@@ -1386,11 +1467,7 @@ func extractIssueIDFromMetadata(meta map[string]any) string {
 	return ""
 }
 
-func (p *BlagoPlugin) resolveBlagoUserForIssue(ctx context.Context, issueID string, candidateUserIDs ...string) (string, error) {
-	accounts, err := p.store.ListActiveUserAccounts(ctx)
-	if err != nil || len(accounts) == 0 {
-		return "", errors.New("нет активного аккаунта Благороста")
-	}
+func pickBlagoUserForIssue(accounts []UserAccount, issueID string, candidateUserIDs ...string) string {
 	byID := make(map[string]UserAccount, len(accounts))
 	for _, a := range accounts {
 		byID[a.UserID] = a
@@ -1403,15 +1480,15 @@ func (p *BlagoPlugin) resolveBlagoUserForIssue(ctx context.Context, issueID stri
 		}
 		seen[cid] = true
 		if acct, ok := byID[cid]; ok && findIssueFile(acct.BlagoDir, issueID) != "" {
-			return acct.UserID, nil
+			return acct.UserID
 		}
 	}
 	for _, acct := range accounts {
 		if findIssueFile(acct.BlagoDir, issueID) != "" {
-			return acct.UserID, nil
+			return acct.UserID
 		}
 	}
-	return "", fmt.Errorf("файл задачи %s не найден в кэше Благороста", issueID)
+	return ""
 }
 
 const statusSyncDedupWindow = 15 * time.Second

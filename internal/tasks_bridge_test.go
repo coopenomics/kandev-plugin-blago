@@ -350,3 +350,136 @@ func TestRunTaskStatusSync_TitleFallbackAndDedup(t *testing.T) {
 		t.Fatalf("reopened file status = %q, want IN_PROGRESS", st)
 	}
 }
+
+func TestUpdateIssueStatusInBlago_ConflictRestoreAndRetry(t *testing.T) {
+	fakeScript := `
+STATE_FILE=".push_count"
+if [ "$1" = "restore" ]; then
+  cat > 7-proj/components/79-comp/issues/5E3-13-auto-close.md <<'EOF'
+---
+type: issue
+id: 5E3-13
+title: Обновлённый заголовок с сервера
+status: IN_PROGRESS
+---
+
+Обновлённое тело с сервера
+EOF
+  exit 0
+fi
+if [ "$1" = "push" ]; then
+  COUNT=0
+  if [ -f "$STATE_FILE" ]; then COUNT=$(cat "$STATE_FILE"); fi
+  COUNT=$((COUNT + 1))
+  echo "$COUNT" > "$STATE_FILE"
+  if [ "$COUNT" -eq 1 ]; then
+    echo 'CONTENT_CONFLICT: Конфликт редакций (base_rev устарел)' >&2
+    exit 1
+  fi
+fi
+exit 0
+`
+	p, issuePath, logPath, _ := setupTestPluginWithFakeBlago(t, fakeScript, "IN_PROGRESS")
+
+	res, err := p.UpdateIssueStatusInBlagoWithResult(context.Background(), "default-user", "5E3-13", "DONE", IssueStatusUpdateOptions{
+		AllowDoneFallback:    true,
+		IgnoreForbiddenError: true,
+	})
+	if err != nil {
+		t.Fatalf("expected conflict restore + retry to succeed, got error: %v", err)
+	}
+	if res.AppliedStatus != "DONE" || res.FellBack {
+		t.Fatalf("got %+v, want AppliedStatus=DONE FellBack=false", res)
+	}
+	raw, _ := os.ReadFile(issuePath)
+	if st := extractFrontmatterStatus(raw); st != "DONE" {
+		t.Fatalf("file status = %q, want DONE", st)
+	}
+	if !strings.Contains(string(raw), "Обновлённое тело с сервера") {
+		t.Fatalf("expected restored server body to be preserved:\n%s", string(raw))
+	}
+	logBytes, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(logBytes), "restore 7-proj/components/79-comp/issues/5E3-13-auto-close.md") {
+		t.Fatalf("expected blago restore to be called on conflict, log:\n%s", string(logBytes))
+	}
+}
+
+func TestRunTaskStatusSync_MultiBracketTitleSkipsUnknownPrefix(t *testing.T) {
+	p, issuePath, _, _ := setupTestPluginWithFakeBlago(t, `exit 0`, "IN_PROGRESS")
+
+	p.runTaskStatusSync(context.Background(), taskStatusSyncJob{
+		EventType: "task.state_changed",
+		TaskID:    "task-uuid-multi",
+		State:     "COMPLETED",
+		Title:     "[HTTP-200][5E3-13] Fix proxy timeout",
+	})
+
+	raw, _ := os.ReadFile(issuePath)
+	if st := extractFrontmatterStatus(raw); st != "DONE" {
+		t.Fatalf("file status = %q, want DONE", st)
+	}
+	link, err := p.store.GetIssueLinkByTaskID(context.Background(), "task-uuid-multi")
+	if err != nil || link == nil || link.BlagoID != "5E3-13" {
+		t.Fatalf("expected link to 5E3-13, got link=%+v err=%v", link, err)
+	}
+}
+
+func TestScanBlagoDir_NormalizesLegacyStatuses(t *testing.T) {
+	dir := t.TempDir()
+	compDir := filepath.Join(dir, "7-proj", "components", "79-comp")
+	issuesDir := filepath.Join(compDir, "issues")
+	if err := os.MkdirAll(issuesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "7-proj", "project.md"), []byte("---\nid: 7\ntitle: Proj\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(compDir, "component.md"), []byte("---\nid: 79\ntitle: Comp\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(issuesDir, "5E3-12-legacy.md"), []byte("---\nid: 5E3-12\ntitle: Legacy\nstatus: IN_REVIEW\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(issuesDir, "5E3-14-canceled.md"), []byte("---\nid: 5E3-14\ntitle: Canceled\nstatus: CANCELLED\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	snap, err := ScanBlagoDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, iss := range snap.Issues {
+		got[iss.ID] = iss.Status
+	}
+	if got["5E3-12"] != "ON_REVIEW" {
+		t.Fatalf("5E3-12 status = %q, want ON_REVIEW", got["5E3-12"])
+	}
+	if got["5E3-14"] != "CANCELED" {
+		t.Fatalf("5E3-14 status = %q, want CANCELED", got["5E3-14"])
+	}
+}
+
+func TestPickBlagoUserForIssue_PrefersActorOverDefault(t *testing.T) {
+	masterDir := t.TempDir()
+	devDir := t.TempDir()
+	for _, d := range []string{masterDir, devDir} {
+		issDir := filepath.Join(d, "7-proj", "components", "79-comp", "issues")
+		if err := os.MkdirAll(issDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(issDir, "5E3-13-test.md"), []byte("---\nid: 5E3-13\nstatus: IN_PROGRESS\n---\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	accounts := []UserAccount{
+		{UserID: "user-master", BlagoDir: masterDir},
+		{UserID: "user-submaster", BlagoDir: devDir},
+	}
+	if got := pickBlagoUserForIssue(accounts, "5E3-13", "", "user-submaster"); got != "user-submaster" {
+		t.Fatalf("pickBlagoUserForIssue = %q, want user-submaster", got)
+	}
+	if got := pickBlagoUserForIssue(accounts, "5E3-13", "", ""); got != "user-master" {
+		t.Fatalf("pickBlagoUserForIssue fallback = %q, want user-master", got)
+	}
+}
