@@ -431,6 +431,9 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 		return jsonOK(res), nil
 
 	case "blago.time.manual":
+		if op := strings.TrimSpace(firstString(body, "op")); op != "" {
+			return p.handleTimeScheduleOp(ctx, actorID, op, req.Body, body)
+		}
 		compID := firstString(body, "component_id")
 		minutes := extractInt(body, "minutes", 0)
 		note := firstString(body, "note")
@@ -441,6 +444,30 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 		return jsonOK(res), nil
 
 	case "blago.time.schedule.get":
+		return p.handleTimeScheduleOp(ctx, actorID, "schedule_get", req.Body, body)
+
+	case "blago.time.schedule.set":
+		return p.handleTimeScheduleOp(ctx, actorID, "schedule_set", req.Body, body)
+
+	case "blago.time.pause":
+		return p.handleTimeScheduleOp(ctx, actorID, "pause", req.Body, body)
+
+	case "blago.time.resume":
+		return p.handleTimeScheduleOp(ctx, actorID, "resume", req.Body, body)
+
+	default:
+		return jsonError(404, "unknown action: "+req.ActionKey), nil
+	}
+}
+
+func (p *BlagoPlugin) handleTimeScheduleOp(
+	ctx context.Context,
+	actorID, op string,
+	rawBody []byte,
+	body map[string]any,
+) (*pluginsdk.PluginActionResponse, error) {
+	switch op {
+	case "schedule_get":
 		sched, err := p.GetMasterSchedule(ctx, actorID)
 		if err != nil {
 			return jsonError(500, err.Error()), nil
@@ -452,7 +479,7 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 			"default_schedule": def,
 		}), nil
 
-	case "blago.time.schedule.set":
+	case "schedule_set":
 		var payload struct {
 			Enabled         bool                         `json:"enabled"`
 			Timezone        string                       `json:"timezone"`
@@ -460,7 +487,7 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 			Days            map[string]MasterScheduleDay `json:"days"`
 			ClearPause      bool                         `json:"clear_pause"`
 		}
-		if err := json.Unmarshal(req.Body, &payload); err != nil {
+		if err := json.Unmarshal(rawBody, &payload); err != nil {
 			return jsonError(400, "некорректный формат графика"), nil
 		}
 		saved, timer, err := p.SaveMasterSchedule(ctx, actorID, MasterSchedule{
@@ -478,7 +505,7 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 			"timer":    timer,
 		}), nil
 
-	case "blago.time.pause":
+	case "pause":
 		mode := firstString(body, "mode")
 		note := firstString(body, "note")
 		res, err := p.PauseGlobalShift(ctx, actorID, mode, note)
@@ -487,7 +514,7 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 		}
 		return jsonOK(res), nil
 
-	case "blago.time.resume":
+	case "resume":
 		startNow, _ := body["start_now"].(bool)
 		res, err := p.ResumeGlobalShift(ctx, actorID, startNow)
 		if err != nil {
@@ -496,7 +523,7 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 		return jsonOK(res), nil
 
 	default:
-		return jsonError(404, "unknown action: "+req.ActionKey), nil
+		return jsonError(400, "unknown time op: "+op), nil
 	}
 }
 
