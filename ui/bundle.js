@@ -688,6 +688,26 @@
         });
       }
 
+      // Compatibility wrapper: when plugin binary/UI is hot-updated without restarting Kandev,
+      // Kandev's in-memory action allowlist may not yet include newly added action keys;
+      // fall back transparently to the existing `blago.time.manual` action with `op`.
+      let useTimeManualFallback = false;
+      async function callTimeAction(primaryKey, op, body) {
+        if (useTimeManualFallback) {
+          return callAction("blago.time.manual", Object.assign({ op }, body || {}));
+        }
+        try {
+          return await callAction(primaryKey, body || {});
+        } catch (err) {
+          const msg = String((err && err.message) || err || "").toLowerCase();
+          if (msg.includes("not found") || msg.includes("404")) {
+            useTimeManualFallback = true;
+            return callAction("blago.time.manual", Object.assign({ op }, body || {}));
+          }
+          throw err;
+        }
+      }
+
       // Shared Master Timer store so main-top-bar and /blago stay synchronized
       const timerStore = (() => {
         let state = { me: null, activeTimer: null, tick: 0, scheduleModalOpen: false };
@@ -869,7 +889,7 @@
           if (busy) return;
           setBusy(true);
           try {
-            const res = await callAction("blago.time.resume", { start_now: true });
+            const res = await callTimeAction("blago.time.resume", "resume", { start_now: true });
             timerStore.setActiveTimer(res);
             host.toast.success("Пауза снята — смена Мастера возобновлена");
           } catch (err) {
@@ -885,7 +905,7 @@
           setBusy(true);
           if (activeTimer && activeTimer.active_shift) {
             try {
-              const res = await callAction("blago.time.pause", {
+              const res = await callTimeAction("blago.time.pause", "pause", {
                 mode: "today",
                 note: "",
               });
@@ -1274,7 +1294,7 @@
           setSaving(true);
           setErrMsg("");
           try {
-            const res = await callAction("blago.time.schedule.set", {
+            const res = await callTimeAction("blago.time.schedule.set", "schedule_set", {
               enabled: !!draft.enabled,
               timezone: draft.timezone,
               max_daily_minutes: maxDailyMins,
@@ -1299,7 +1319,7 @@
           setSaving(true);
           setErrMsg("");
           try {
-            const res = await callAction("blago.time.pause", { mode: "today" });
+            const res = await callTimeAction("blago.time.pause", "pause", { mode: "today" });
             if (res && res.timer) timerStore.setActiveTimer(res.timer);
             else await timerStore.refresh();
             host.toast.info("Смена поставлена на паузу до конца рабочего дня");
@@ -1316,7 +1336,7 @@
           setSaving(true);
           setErrMsg("");
           try {
-            const res = await callAction("blago.time.resume", { start_now: true });
+            const res = await callTimeAction("blago.time.resume", "resume", { start_now: true });
             timerStore.setActiveTimer(res);
             host.toast.success("Пауза снята");
             timerStore.closeScheduleModal();

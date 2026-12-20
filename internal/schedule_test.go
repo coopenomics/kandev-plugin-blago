@@ -3,11 +3,13 @@ package internal
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/kdlbs/kandev/pluginsdk"
 	_ "modernc.org/sqlite"
 )
 
@@ -305,5 +307,49 @@ func TestOpenStore_MigratesLegacyMasterShiftsTable(t *testing.T) {
 	}
 	if !strings.EqualFold(sh.Source, "manual") {
 		t.Fatalf("legacy shift Source = %q, want manual", sh.Source)
+	}
+}
+
+func TestHandleAction_TimeScheduleFallbackViaManualOp(t *testing.T) {
+	p, _ := setupScheduleTestPlugin(t, moscowTime(2026, 12, 21, 10, 0))
+	ctx := context.Background()
+
+	// Save schedule via blago.time.manual fallback op="schedule_set"
+	setBody, _ := json.Marshal(map[string]any{
+		"op":                "schedule_set",
+		"enabled":           true,
+		"timezone":          "Europe/Moscow",
+		"max_daily_minutes": 480,
+		"days":              DefaultMasterSchedule("default-user", "Europe/Moscow").Days,
+	})
+	resp, err := p.HandleAction(ctx, &pluginsdk.PluginActionRequest{
+		ActionKey: "blago.time.manual",
+		Context:   pluginsdk.VerifiedActionContext{ActorID: "default-user"},
+		Body:      setBody,
+	})
+	if err != nil || resp.Status != 200 {
+		t.Fatalf("schedule_set via manual op failed: resp=%+v err=%v", resp, err)
+	}
+
+	// Pause via blago.time.manual fallback op="pause"
+	pauseBody, _ := json.Marshal(map[string]any{"op": "pause", "mode": "today"})
+	resp, err = p.HandleAction(ctx, &pluginsdk.PluginActionRequest{
+		ActionKey: "blago.time.manual",
+		Context:   pluginsdk.VerifiedActionContext{ActorID: "default-user"},
+		Body:      pauseBody,
+	})
+	if err != nil || resp.Status != 200 {
+		t.Fatalf("pause via manual op failed: resp=%+v err=%v", resp, err)
+	}
+
+	// Resume via dedicated blago.time.resume action
+	resumeBody, _ := json.Marshal(map[string]any{"start_now": true})
+	resp, err = p.HandleAction(ctx, &pluginsdk.PluginActionRequest{
+		ActionKey: "blago.time.resume",
+		Context:   pluginsdk.VerifiedActionContext{ActorID: "default-user"},
+		Body:      resumeBody,
+	})
+	if err != nil || resp.Status != 200 {
+		t.Fatalf("blago.time.resume failed: resp=%+v err=%v", resp, err)
 	}
 }
