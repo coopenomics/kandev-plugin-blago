@@ -109,7 +109,6 @@ func (p *BlagoPlugin) StartGlobalShift(ctx context.Context, userID string) (*Glo
 		source = "auto"
 	}
 	_, err = p.store.CreateShift(ctx, MasterShift{
-		ID:         fmt.Sprintf("sh-%d", now.UnixNano()),
 		UserID:     userID,
 		StartedAt:  now.Format(time.RFC3339),
 		AutoStopAt: autoStop.UTC().Format(time.RFC3339),

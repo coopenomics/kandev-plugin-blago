@@ -875,6 +875,9 @@ func (s *Store) ListActiveShifts(ctx context.Context) ([]MasterShift, error) {
 }
 
 func (s *Store) CreateShift(ctx context.Context, sh MasterShift) (*MasterShift, error) {
+	if sh.ID == "" {
+		sh.ID = "sh-" + uuid.NewString()
+	}
 	if sh.Source == "" {
 		sh.Source = "manual"
 	}

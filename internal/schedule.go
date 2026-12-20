@@ -485,7 +485,6 @@ func (p *BlagoPlugin) reconcileUserScheduleLocked(ctx context.Context, userID st
 				workedToday := p.workedTodayMinutesLocked(ctx, userID, loc, nowUTC)
 				if autoStop, _, cerr := computeShiftAutoStop(sched, nowUTC, workedToday); cerr == nil && autoStop.After(nowUTC) {
 					_, cerr = p.store.CreateShift(ctx, MasterShift{
-						ID:         fmt.Sprintf("sh-%d", nowUTC.UnixNano()),
 						UserID:     userID,
 						StartedAt:  nowUTC.Format(time.RFC3339),
 						AutoStopAt: autoStop.UTC().Format(time.RFC3339),
@@ -664,7 +663,6 @@ func (p *BlagoPlugin) ResumeGlobalShift(ctx context.Context, userID string, star
 				source = "auto"
 			}
 			if _, cerr := p.store.CreateShift(ctx, MasterShift{
-				ID:         fmt.Sprintf("sh-%d", now.UnixNano()),
 				UserID:     userID,
 				StartedAt:  now.Format(time.RFC3339),
 				AutoStopAt: autoStop.UTC().Format(time.RFC3339),
