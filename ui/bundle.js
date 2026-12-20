@@ -710,16 +710,39 @@
 
       // Shared Master Timer store so main-top-bar and /blago stay synchronized
       const timerStore = (() => {
-        let state = { me: null, activeTimer: null, tick: 0, scheduleModalOpen: false };
+        let state = { me: null, activeTimer: null, tick: 0, scheduleModalOpen: false, modalHostId: "" };
         let lastRefreshAt = 0;
         let pollId = null;
         let tickId = null;
+        let nextHostSeq = 1;
+        const modalHosts = [];
         const listeners = new Set();
 
         const emit = () => {
           listeners.forEach((fn) => {
             try { fn(state); } catch (_) {}
           });
+        };
+
+        const registerModalHost = () => {
+          const id = `mh-${nextHostSeq++}`;
+          modalHosts.push(id);
+          if (state.modalHostId !== modalHosts[0]) {
+            state = Object.assign({}, state, { modalHostId: modalHosts[0] });
+            emit();
+          }
+          return {
+            id,
+            unregister: () => {
+              const idx = modalHosts.indexOf(id);
+              if (idx >= 0) modalHosts.splice(idx, 1);
+              const nextOwner = modalHosts[0] || "";
+              if (state.modalHostId !== nextOwner) {
+                state = Object.assign({}, state, { modalHostId: nextOwner });
+                emit();
+              }
+            },
+          };
         };
 
         const refresh = async () => {
@@ -788,6 +811,7 @@
 
         const destroy = () => {
           listeners.clear();
+          modalHosts.length = 0;
           stopIntervals();
         };
 
@@ -799,6 +823,7 @@
           setActiveTimer,
           openScheduleModal,
           closeScheduleModal,
+          registerModalHost,
           destroy,
         };
       })();
@@ -843,6 +868,21 @@
         const me = snap.me;
         const activeTimer = snap.activeTimer;
         const [busy, setBusy] = useState(false);
+        const [hostId, setHostId] = useState("");
+
+        useEffect(() => {
+          const reg = timerStore.registerModalHost();
+          setHostId(reg.id);
+          return reg.unregister;
+        }, []);
+
+        const withModal = (el) => {
+          if (!el) return null;
+          if (hostId && snap.modalHostId === hostId) {
+            return h(React.Fragment, null, el, h(MasterScheduleModal));
+          }
+          return el;
+        };
 
         const sched = activeTimer && activeTimer.schedule;
         const tz = (sched && sched.timezone) || detectBrowserTimezone();
@@ -1052,12 +1092,12 @@
             )
           );
 
-          return h(
+          return withModal(h(
             "div",
             { className: "kpb-row", style: { gap: "0.25rem", flexWrap: "nowrap" } },
             renderTooltip(btn, tipContent),
             schedBtn
-          );
+          ));
         }
 
         if (activeLog) {
@@ -1086,7 +1126,7 @@
             h("div", null, compLabel),
             h("div", { className: "kpb-timer-tip-foot" }, "Нажмите, чтобы остановить и записать")
           );
-          return renderTooltip(btn, tipContent);
+          return withModal(renderTooltip(btn, tipContent));
         }
 
         if (me && me.linked) {
@@ -1108,7 +1148,7 @@
               h("div", { style: { fontWeight: 600 } }, "Рабочий график не настроен"),
               h("div", { style: { color: "var(--muted-foreground)" } }, "Укажите рабочие дни, часы и дневной лимит — смена Мастера будет запускаться и останавливаться автоматически.")
             );
-            return renderTooltip(btn, tipContent);
+            return withModal(renderTooltip(btn, tipContent));
           }
 
           if (isPaused) {
@@ -1139,12 +1179,12 @@
               ),
               h("div", { className: "kpb-timer-tip-foot" }, "Нажмите, чтобы возобновить смену сейчас")
             );
-            return h(
+            return withModal(h(
               "div",
               { className: "kpb-row", style: { gap: "0.25rem", flexWrap: "nowrap" } },
               renderTooltip(btn, tipContent),
               schedBtn
-            );
+            ));
           }
 
           if (sched && sched.enabled) {
@@ -1192,12 +1232,12 @@
                   "▶"
                 )
               : null;
-            return h(
+            return withModal(h(
               "div",
               { className: "kpb-row", style: { gap: "0.25rem", flexWrap: "nowrap" } },
               renderTooltip(btn, tipContent),
               manualBtn
-            );
+            ));
           }
 
           const btn = h(
@@ -1223,12 +1263,12 @@
                 : "Автозапуск выключен. Время распределится по компонентам пропорционально активности."
             )
           );
-          return h(
+          return withModal(h(
             "div",
             { className: "kpb-row", style: { gap: "0.25rem", flexWrap: "nowrap" } },
             renderTooltip(btn, tipContent),
             schedBtn
-          );
+          ));
         }
 
         return null;
@@ -1519,28 +1559,23 @@
         const me = snap.me;
 
         return h(
-          React.Fragment,
-          null,
+          "div",
+          { className: "kpb-row", style: { gap: "0.35rem" } },
+          h(MasterTimerControl),
           h(
-            "div",
-            { className: "kpb-row", style: { gap: "0.35rem" } },
-            h(MasterTimerControl),
-            h(
-              "button",
-              {
-                type: "button",
-                className: "kpb-chip",
-                onClick: () => host.navigate("/blago"),
-                title: "Открыть Благорост",
-              },
-              me && me.linked
-                ? me.sync_in_progress
-                  ? `⟳ @${me.account.blago_username}`
-                  : `Благорост · @${me.account.blago_username}`
-                : "Войти в Благорост"
-            )
-          ),
-          h(MasterScheduleModal)
+            "button",
+            {
+              type: "button",
+              className: "kpb-chip",
+              onClick: () => host.navigate("/blago"),
+              title: "Открыть Благорост",
+            },
+            me && me.linked
+              ? me.sync_in_progress
+                ? `⟳ @${me.account.blago_username}`
+                : `Благорост · @${me.account.blago_username}`
+              : "Войти в Благорост"
+          )
         );
       }
 
