@@ -16,16 +16,49 @@ import (
 )
 
 func (p *BlagoPlugin) GetGlobalActiveTimer(ctx context.Context, userID string) (*GlobalActiveTimer, error) {
-	res := &GlobalActiveTimer{}
-	if sh, err := p.store.GetActiveShift(ctx, userID); err == nil && sh != nil {
+	now := p.nowUTC()
+	p.shiftMu.Lock()
+	if userID != "" {
+		p.reconcileUserScheduleLocked(ctx, userID, now)
+	}
+	sched, _ := p.store.GetMasterSchedule(ctx, userID)
+	sh, shErr := p.store.GetActiveShift(ctx, userID)
+	var acts []ShiftActivityItem
+	if shErr == nil && sh != nil {
+		acts, _ = p.store.ListShiftActivity(ctx, sh.ID)
+	}
+	loc := loadScheduleLocation(sched)
+	workedToday := 0
+	if userID != "" {
+		workedToday = p.workedTodayMinutesLocked(ctx, userID, loc, now)
+	}
+	p.shiftMu.Unlock()
+
+	res := &GlobalActiveTimer{
+		Schedule:           sched,
+		ScheduleConfigured: sched != nil,
+		WorkedTodayMinutes: workedToday,
+		IsPaused:           isSchedulePaused(sched, now),
+	}
+	if sched != nil {
+		inWin, _, winEnd, _ := evalScheduleWindow(sched, now)
+		res.InWorkWindow = inWin
+		if inWin && !winEnd.IsZero() {
+			res.CurrentWindowEnd = winEnd.UTC().Format(time.RFC3339)
+		}
+		if sched.MaxDailyMinutes > 0 && workedToday >= sched.MaxDailyMinutes && sh == nil {
+			res.DailyLimitReached = true
+		}
+		res.NextAutoStartAt = nextAutoStartTime(sched, now, workedToday)
+	}
+	if sh != nil {
 		res.ActiveShift = sh
-		acts, _ := p.store.ListShiftActivity(ctx, sh.ID)
 		for i := range acts {
 			if comp, cerr := p.store.GetComponent(ctx, acts[i].ComponentBlagoID); cerr == nil && comp != nil {
 				acts[i].ComponentTitle = comp.Title
 			}
 		}
-		allocateShiftMinutes(elapsedShiftMinutes(sh.StartedAt, time.Now().UTC()), acts)
+		allocateShiftMinutes(elapsedShiftMinutes(sh.StartedAt, now), acts)
 		res.Activities = acts
 	}
 	if active, err := p.store.GetActiveMasterTimeLog(ctx, ""); err == nil && active != nil {
@@ -42,14 +75,47 @@ func (p *BlagoPlugin) GetGlobalActiveTimer(ctx context.Context, userID string) (
 }
 
 func (p *BlagoPlugin) StartGlobalShift(ctx context.Context, userID string) (*GlobalActiveTimer, error) {
+	now := p.nowUTC()
+	p.shiftMu.Lock()
+	p.reconcileUserScheduleLocked(ctx, userID, now)
 	if existing, _ := p.store.GetActiveShift(ctx, userID); existing != nil {
+		p.shiftMu.Unlock()
 		return p.GetGlobalActiveTimer(ctx, userID)
 	}
-	_, err := p.store.CreateShift(ctx, MasterShift{
-		ID:        fmt.Sprintf("sh-%d", time.Now().UnixNano()),
-		UserID:    userID,
-		StartedAt: time.Now().UTC().Format(time.RFC3339),
+	sched, err := p.store.GetMasterSchedule(ctx, userID)
+	if err != nil {
+		p.shiftMu.Unlock()
+		return nil, err
+	}
+	if sched == nil {
+		p.shiftMu.Unlock()
+		return nil, errors.New("сначала настройте рабочий график Мастера")
+	}
+	// Clear any active pause when user explicitly starts the timer
+	if sched.PausedUntil != "" {
+		sched.PausedUntil = ""
+		sched.UpdatedAt = now.Format(time.RFC3339)
+		_, _ = p.store.UpsertMasterSchedule(ctx, *sched)
+	}
+	loc := loadScheduleLocation(sched)
+	workedToday := p.workedTodayMinutesLocked(ctx, userID, loc, now)
+	autoStop, _, cerr := computeShiftAutoStop(sched, now, workedToday)
+	if cerr != nil {
+		p.shiftMu.Unlock()
+		return nil, cerr
+	}
+	source := "manual"
+	if inWin, _, _, _ := evalScheduleWindow(sched, now); inWin && sched.Enabled {
+		source = "auto"
+	}
+	_, err = p.store.CreateShift(ctx, MasterShift{
+		ID:         fmt.Sprintf("sh-%d", now.UnixNano()),
+		UserID:     userID,
+		StartedAt:  now.Format(time.RFC3339),
+		AutoStopAt: autoStop.UTC().Format(time.RFC3339),
+		Source:     source,
 	})
+	p.shiftMu.Unlock()
 	if err != nil {
 		return nil, err
 	}
@@ -60,35 +126,91 @@ func (p *BlagoPlugin) RecordGlobalShiftActivity(ctx context.Context, componentBl
 	if strings.TrimSpace(componentBlagoID) == "" {
 		return
 	}
-	sh, err := p.store.GetActiveShift(ctx, "")
-	if err != nil || sh == nil {
+	// Reconcile schedules first so an expired shift closes cleanly before recording
+	// and a scheduled window starts right away on the first event.
+	p.ReconcileAllSchedules(ctx)
+
+	shifts, err := p.store.ListActiveShifts(ctx)
+	if err != nil || len(shifts) == 0 {
 		return
 	}
-	_ = p.store.RecordShiftActivity(ctx, sh.ID, componentBlagoID)
+	for _, sh := range shifts {
+		if !p.userCanTrackComponent(ctx, sh.UserID, componentBlagoID) {
+			continue
+		}
+		_ = p.store.RecordShiftActivity(ctx, sh.ID, componentBlagoID)
+	}
+}
+
+func (p *BlagoPlugin) userCanTrackComponent(ctx context.Context, userID, componentBlagoID string) bool {
+	if strings.TrimSpace(userID) == "" {
+		return true
+	}
+	acct, err := p.store.GetUserAccount(ctx, userID)
+	if err != nil || acct == nil || len(acct.AllowedComponentIDs) == 0 {
+		return true
+	}
+	for _, cid := range acct.AllowedComponentIDs {
+		if cid == componentBlagoID {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *BlagoPlugin) StopGlobalShift(ctx context.Context, userID, note string) (*ShiftStopResult, error) {
+	now := p.nowUTC()
+	p.shiftMu.Lock()
 	sh, err := p.store.GetActiveShift(ctx, userID)
 	if err != nil {
+		p.shiftMu.Unlock()
 		return nil, err
 	}
 	if sh == nil {
+		p.shiftMu.Unlock()
 		return &ShiftStopResult{Allocations: []ShiftActivityItem{}}, nil
 	}
-	now := time.Now().UTC()
-	totalMinutes := elapsedShiftMinutes(sh.StartedAt, now)
+	// Cap manual stop at auto_stop_at if the shift was already past its scheduled end
+	stopAt := now
+	if sh.AutoStopAt != "" {
+		if parsed, perr := time.Parse(time.RFC3339, sh.AutoStopAt); perr == nil && parsed.Before(stopAt) {
+			stopAt = parsed.UTC()
+		}
+	}
+	res, err := p.finishShiftLocked(ctx, sh, stopAt, note)
+	if err != nil {
+		p.shiftMu.Unlock()
+		return nil, err
+	}
+	// If stopped manually inside an active auto-schedule window, pause until window end
+	// so the 30s scheduler does not immediately restart the shift.
+	if sched, serr := p.store.GetMasterSchedule(ctx, userID); serr == nil && sched != nil && sched.Enabled {
+		if inWin, _, winEnd, _ := evalScheduleWindow(sched, now); inWin && winEnd.After(now) {
+			sched.PausedUntil = winEnd.UTC().Format(time.RFC3339)
+			sched.UpdatedAt = now.Format(time.RFC3339)
+			_, _ = p.store.UpsertMasterSchedule(ctx, *sched)
+		}
+	}
+	p.shiftMu.Unlock()
+	return res, nil
+}
+
+func (p *BlagoPlugin) finishShiftLocked(ctx context.Context, sh *MasterShift, stopAtUTC time.Time, note string) (*ShiftStopResult, error) {
+	stopAtUTC = stopAtUTC.UTC()
+	totalMinutes := elapsedShiftMinutes(sh.StartedAt, stopAtUTC)
 	acts, err := p.store.ListShiftActivity(ctx, sh.ID)
 	if err != nil {
 		return nil, err
 	}
-	if err := p.store.FinishShift(ctx, sh.ID, now.Format(time.RFC3339), totalMinutes, note); err != nil {
+	stopStr := stopAtUTC.Format(time.RFC3339)
+	if err := p.store.FinishShift(ctx, sh.ID, stopStr, totalMinutes, note); err != nil {
 		return nil, err
 	}
-	sh.StoppedAt = now.Format(time.RFC3339)
+	sh.StoppedAt = stopStr
 	sh.TotalMinutes = totalMinutes
 	sh.Note = note
 
-	if len(acts) == 0 {
+	if len(acts) == 0 || totalMinutes <= 0 {
 		return &ShiftStopResult{
 			Shift:        sh,
 			TotalMinutes: totalMinutes,
@@ -98,7 +220,6 @@ func (p *BlagoPlugin) StopGlobalShift(ctx context.Context, userID, note string) 
 
 	allocateShiftMinutes(totalMinutes, acts)
 
-	nowStr := now.Format(time.RFC3339)
 	allocNote := strings.TrimSpace(note)
 	if allocNote == "" {
 		allocNote = fmt.Sprintf("Смена Мастера (распределено пропорционально из %d мин)", totalMinutes)
@@ -119,16 +240,16 @@ func (p *BlagoPlugin) StopGlobalShift(ctx context.Context, userID, note string) 
 		_, cerr := p.store.CreateMasterTimeLog(ctx, MasterTimeLog{
 			ID:               logID,
 			ComponentBlagoID: acts[i].ComponentBlagoID,
-			UserID:           userID,
+			UserID:           sh.UserID,
 			BlagoIssueID:     issueID,
 			StartedAt:        sh.StartedAt,
-			StoppedAt:        nowStr,
+			StoppedAt:        stopStr,
 			Minutes:          acts[i].Minutes,
 			Note:             allocNote,
 			SyncedToBlago:    false,
 		})
 		if cerr == nil {
-			go p.pushMasterTimeAsync(userID, acts[i].ComponentBlagoID, logID, acts[i].Minutes, allocNote)
+			go p.pushMasterTimeAsync(sh.UserID, acts[i].ComponentBlagoID, logID, acts[i].Minutes, allocNote)
 		}
 	}
 
@@ -140,13 +261,18 @@ func (p *BlagoPlugin) StopGlobalShift(ctx context.Context, userID, note string) 
 }
 
 func elapsedShiftMinutes(startedAt string, now time.Time) int {
-	totalMinutes := 1
-	if start, perr := time.Parse(time.RFC3339, startedAt); perr == nil {
-		if m := int(math.Round(now.Sub(start).Minutes())); m > 0 {
-			totalMinutes = m
-		}
+	start, perr := time.Parse(time.RFC3339, startedAt)
+	if perr != nil {
+		return 1
 	}
-	return totalMinutes
+	diff := now.Sub(start)
+	if diff <= 0 {
+		return 0
+	}
+	if m := int(math.Round(diff.Minutes())); m > 0 {
+		return m
+	}
+	return 1
 }
 
 // allocateShiftMinutes distributes totalMinutes proportionally across acts

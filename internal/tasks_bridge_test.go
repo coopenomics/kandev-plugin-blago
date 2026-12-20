@@ -2,10 +2,12 @@ package internal
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kdlbs/kandev/pluginsdk"
 )
@@ -750,5 +752,84 @@ exit 0
 	}
 	if len(p.userIssues["default-user"]) != 0 {
 		t.Fatalf("expected already-gone issue to be removed from cache")
+	}
+}
+
+type fakeUtilityInvoker struct {
+	calls     int
+	responses []string
+	errs      []error
+}
+
+func (f *fakeUtilityInvoker) InvokeUtilityAgent(_ context.Context, _ string, _ ...pluginsdk.UtilityAgentOptions) (string, error) {
+	idx := f.calls
+	f.calls++
+	var resp string
+	var err error
+	if idx < len(f.responses) {
+		resp = f.responses[idx]
+	}
+	if idx < len(f.errs) {
+		err = f.errs[idx]
+	}
+	return resp, err
+}
+
+func TestCleanGeneratedTitle(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"\n```\nЗаголовок: График таймера Мастера.\n```", "График таймера Мастера"},
+		{"«Автостоп таймера по расписанию»", "Автостоп таймера по расписанию"},
+		{"Название: Очень длинный заголовок задачи который должен обрезаться ровно по границе слова без обрывов", "Очень длинный заголовок задачи который"},
+	}
+	for _, tc := range cases {
+		got := cleanGeneratedTitle(tc.in)
+		if got != tc.want {
+			t.Errorf("cleanGeneratedTitle(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		if len([]rune(got)) > 44 {
+			t.Errorf("cleanGeneratedTitle(%q) exceeded 44 runes: %d (%q)", tc.in, len([]rune(got)), got)
+		}
+	}
+}
+
+func TestFallbackTitleFromMessage_StripsConversationalFillers(t *testing.T) {
+	msg := "Слушай, ну короче, нужно настроить календарь рабочего времени для таймера Мастера и выпустить релиз"
+	got := fallbackTitleFromMessage(msg)
+	if strings.HasPrefix(strings.ToLower(got), "слушай") || strings.HasPrefix(strings.ToLower(got), "ну") || strings.HasPrefix(strings.ToLower(got), "короче") {
+		t.Fatalf("fallbackTitleFromMessage kept conversational filler: %q", got)
+	}
+	if !strings.HasPrefix(got, "Нужно настроить календарь") {
+		t.Fatalf("unexpected fallback title: %q", got)
+	}
+	if len([]rune(got)) > 44 {
+		t.Fatalf("fallback title too long (%d runes): %q", len([]rune(got)), got)
+	}
+}
+
+func TestGenerateTitleViaUtilityAgent_RetriesTransientFailure(t *testing.T) {
+	oldTimeout := utilityTitleTimeout
+	oldDelay := utilityTitleRetryDelay
+	utilityTitleTimeout = 2 * time.Second
+	utilityTitleRetryDelay = 10 * time.Millisecond
+	t.Cleanup(func() {
+		utilityTitleTimeout = oldTimeout
+		utilityTitleRetryDelay = oldDelay
+	})
+
+	p, _, _, _ := setupTestPluginWithFakeBlago(t, `exit 0`, "IN_PROGRESS")
+	inv := &fakeUtilityInvoker{
+		errs:      []error{errors.New("host utility recreating"), nil},
+		responses: []string{"", "График работы и автостоп таймера Мастера"},
+	}
+
+	got := p.generateTitleViaUtilityAgent(context.Background(), inv, "task-1", "Слушай, сделай календарь для таймера")
+	if inv.calls != 2 {
+		t.Fatalf("expected 2 attempts after transient error, got %d", inv.calls)
+	}
+	if got != "График работы и автостоп таймера Мастера" {
+		t.Fatalf("unexpected title: %q", got)
 	}
 }

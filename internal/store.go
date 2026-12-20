@@ -117,6 +117,8 @@ CREATE TABLE IF NOT EXISTS master_shifts (
 	user_id TEXT NOT NULL,
 	started_at TEXT NOT NULL,
 	stopped_at TEXT NOT NULL DEFAULT '',
+	auto_stop_at TEXT NOT NULL DEFAULT '',
+	source TEXT NOT NULL DEFAULT 'manual',
 	total_minutes INTEGER NOT NULL DEFAULT 0,
 	note TEXT NOT NULL DEFAULT ''
 );
@@ -128,6 +130,16 @@ CREATE TABLE IF NOT EXISTS master_shift_activity (
 	events_count INTEGER NOT NULL DEFAULT 1,
 	last_event_at TEXT NOT NULL,
 	PRIMARY KEY (shift_id, component_blago_id)
+);
+
+CREATE TABLE IF NOT EXISTS master_schedules (
+	user_id TEXT PRIMARY KEY,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	timezone TEXT NOT NULL DEFAULT 'Europe/Moscow',
+	max_daily_minutes INTEGER NOT NULL DEFAULT 480,
+	days_json TEXT NOT NULL DEFAULT '{}',
+	paused_until TEXT NOT NULL DEFAULT '',
+	updated_at TEXT NOT NULL
 );
 `
 
@@ -142,7 +154,40 @@ func OpenStore(dataDir string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("init schema: %w", err)
 	}
+	if err := ensureTableColumn(db, "master_shifts", "auto_stop_at", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate master_shifts.auto_stop_at: %w", err)
+	}
+	if err := ensureTableColumn(db, "master_shifts", "source", "TEXT NOT NULL DEFAULT 'manual'"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate master_shifts.source: %w", err)
+	}
 	return &Store{db: db}, nil
+}
+
+func ensureTableColumn(db *sql.DB, table, column, colDef string) error {
+	rows, err := db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, colDef))
+	return err
 }
 
 func (s *Store) Close() error {
@@ -787,18 +832,18 @@ func (s *Store) GetActiveShift(ctx context.Context, userID string) (*MasterShift
 	var row *sql.Row
 	if userID != "" {
 		row = s.db.QueryRowContext(ctx, `
-			SELECT id, user_id, started_at, stopped_at, total_minutes, note
+			SELECT id, user_id, started_at, stopped_at, auto_stop_at, source, total_minutes, note
 			FROM master_shifts WHERE user_id = ? AND stopped_at = ''
 			ORDER BY started_at DESC LIMIT 1
 		`, userID)
 	} else {
 		row = s.db.QueryRowContext(ctx, `
-			SELECT id, user_id, started_at, stopped_at, total_minutes, note
+			SELECT id, user_id, started_at, stopped_at, auto_stop_at, source, total_minutes, note
 			FROM master_shifts WHERE stopped_at = ''
 			ORDER BY started_at DESC LIMIT 1
 		`)
 	}
-	err := row.Scan(&sh.ID, &sh.UserID, &sh.StartedAt, &sh.StoppedAt, &sh.TotalMinutes, &sh.Note)
+	err := row.Scan(&sh.ID, &sh.UserID, &sh.StartedAt, &sh.StoppedAt, &sh.AutoStopAt, &sh.Source, &sh.TotalMinutes, &sh.Note)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -808,15 +853,46 @@ func (s *Store) GetActiveShift(ctx context.Context, userID string) (*MasterShift
 	return &sh, nil
 }
 
+func (s *Store) ListActiveShifts(ctx context.Context) ([]MasterShift, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, user_id, started_at, stopped_at, auto_stop_at, source, total_minutes, note
+		FROM master_shifts WHERE stopped_at = ''
+		ORDER BY started_at ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]MasterShift, 0)
+	for rows.Next() {
+		var sh MasterShift
+		if err := rows.Scan(&sh.ID, &sh.UserID, &sh.StartedAt, &sh.StoppedAt, &sh.AutoStopAt, &sh.Source, &sh.TotalMinutes, &sh.Note); err != nil {
+			return nil, err
+		}
+		out = append(out, sh)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) CreateShift(ctx context.Context, sh MasterShift) (*MasterShift, error) {
+	if sh.Source == "" {
+		sh.Source = "manual"
+	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO master_shifts (id, user_id, started_at, stopped_at, total_minutes, note)
-		VALUES (?, ?, ?, '', 0, '')
-	`, sh.ID, sh.UserID, sh.StartedAt)
+		INSERT INTO master_shifts (id, user_id, started_at, stopped_at, auto_stop_at, source, total_minutes, note)
+		VALUES (?, ?, ?, '', ?, ?, 0, '')
+	`, sh.ID, sh.UserID, sh.StartedAt, sh.AutoStopAt, sh.Source)
 	if err != nil {
 		return nil, err
 	}
 	return &sh, nil
+}
+
+func (s *Store) UpdateShiftAutoStop(ctx context.Context, shiftID, autoStopAt string) error {
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE master_shifts SET auto_stop_at = ? WHERE id = ? AND stopped_at = ''
+	`, autoStopAt, shiftID)
+	return err
 }
 
 func (s *Store) FinishShift(ctx context.Context, shiftID, stoppedAt string, totalMinutes int, note string) error {
@@ -824,6 +900,96 @@ func (s *Store) FinishShift(ctx context.Context, shiftID, stoppedAt string, tota
 		UPDATE master_shifts SET stopped_at = ?, total_minutes = ?, note = ? WHERE id = ?
 	`, stoppedAt, totalMinutes, note, shiftID)
 	return err
+}
+
+func (s *Store) SumFinishedShiftMinutesInRange(ctx context.Context, userID, startRFC3339, endRFC3339 string) (int, error) {
+	var total sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(total_minutes), 0)
+		FROM master_shifts
+		WHERE user_id = ? AND stopped_at != '' AND started_at >= ? AND started_at < ?
+	`, userID, startRFC3339, endRFC3339).Scan(&total)
+	if err != nil {
+		return 0, err
+	}
+	return int(total.Int64), nil
+}
+
+func (s *Store) GetMasterSchedule(ctx context.Context, userID string) (*MasterSchedule, error) {
+	var sched MasterSchedule
+	var enabledInt int
+	var daysJSON string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT user_id, enabled, timezone, max_daily_minutes, days_json, paused_until, updated_at
+		FROM master_schedules WHERE user_id = ?
+	`, userID).Scan(&sched.UserID, &enabledInt, &sched.Timezone, &sched.MaxDailyMinutes, &daysJSON, &sched.PausedUntil, &sched.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	sched.Enabled = enabledInt == 1
+	sched.Days = make(map[string]MasterScheduleDay)
+	_ = json.Unmarshal([]byte(daysJSON), &sched.Days)
+	return &sched, nil
+}
+
+func (s *Store) UpsertMasterSchedule(ctx context.Context, sched MasterSchedule) (*MasterSchedule, error) {
+	if sched.UpdatedAt == "" {
+		sched.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	if sched.Days == nil {
+		sched.Days = map[string]MasterScheduleDay{}
+	}
+	daysBytes, err := json.Marshal(sched.Days)
+	if err != nil {
+		return nil, err
+	}
+	enabledInt := 0
+	if sched.Enabled {
+		enabledInt = 1
+	}
+	_, err = s.db.ExecContext(ctx, `
+		INSERT INTO master_schedules (user_id, enabled, timezone, max_daily_minutes, days_json, paused_until, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(user_id) DO UPDATE SET
+			enabled = excluded.enabled,
+			timezone = excluded.timezone,
+			max_daily_minutes = excluded.max_daily_minutes,
+			days_json = excluded.days_json,
+			paused_until = excluded.paused_until,
+			updated_at = excluded.updated_at
+	`, sched.UserID, enabledInt, sched.Timezone, sched.MaxDailyMinutes, string(daysBytes), sched.PausedUntil, sched.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetMasterSchedule(ctx, sched.UserID)
+}
+
+func (s *Store) ListMasterSchedules(ctx context.Context) ([]MasterSchedule, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT user_id, enabled, timezone, max_daily_minutes, days_json, paused_until, updated_at
+		FROM master_schedules
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]MasterSchedule, 0)
+	for rows.Next() {
+		var sched MasterSchedule
+		var enabledInt int
+		var daysJSON string
+		if err := rows.Scan(&sched.UserID, &enabledInt, &sched.Timezone, &sched.MaxDailyMinutes, &daysJSON, &sched.PausedUntil, &sched.UpdatedAt); err != nil {
+			return nil, err
+		}
+		sched.Enabled = enabledInt == 1
+		sched.Days = make(map[string]MasterScheduleDay)
+		_ = json.Unmarshal([]byte(daysJSON), &sched.Days)
+		out = append(out, sched)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) RecordShiftActivity(ctx context.Context, shiftID, componentBlagoID string) error {

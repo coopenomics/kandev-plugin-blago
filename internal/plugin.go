@@ -40,6 +40,9 @@ type BlagoPlugin struct {
 	deletingMu     sync.Mutex
 	deletingIssues map[string]bool
 
+	shiftMu sync.Mutex
+	nowFn   func() time.Time
+
 	stopBg chan struct{}
 }
 
@@ -80,6 +83,7 @@ func NewBlagoPlugin(dataDir string) (*BlagoPlugin, error) {
 		stopBg:           make(chan struct{}),
 	}
 	go p.backgroundSyncLoop()
+	go p.scheduleLoop()
 	return p, nil
 }
 
@@ -431,6 +435,61 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 		minutes := extractInt(body, "minutes", 0)
 		note := firstString(body, "note")
 		res, err := p.LogManualMasterTime(ctx, actorID, compID, minutes, note)
+		if err != nil {
+			return jsonError(400, err.Error()), nil
+		}
+		return jsonOK(res), nil
+
+	case "blago.time.schedule.get":
+		sched, err := p.GetMasterSchedule(ctx, actorID)
+		if err != nil {
+			return jsonError(500, err.Error()), nil
+		}
+		def := DefaultMasterSchedule(actorID, firstString(body, "timezone"))
+		return jsonOK(map[string]any{
+			"schedule":         sched,
+			"configured":       sched != nil,
+			"default_schedule": def,
+		}), nil
+
+	case "blago.time.schedule.set":
+		var payload struct {
+			Enabled         bool                         `json:"enabled"`
+			Timezone        string                       `json:"timezone"`
+			MaxDailyMinutes int                          `json:"max_daily_minutes"`
+			Days            map[string]MasterScheduleDay `json:"days"`
+			ClearPause      bool                         `json:"clear_pause"`
+		}
+		if err := json.Unmarshal(req.Body, &payload); err != nil {
+			return jsonError(400, "некорректный формат графика"), nil
+		}
+		saved, timer, err := p.SaveMasterSchedule(ctx, actorID, MasterSchedule{
+			UserID:          actorID,
+			Enabled:         payload.Enabled,
+			Timezone:        payload.Timezone,
+			MaxDailyMinutes: payload.MaxDailyMinutes,
+			Days:            payload.Days,
+		}, payload.ClearPause)
+		if err != nil {
+			return jsonError(400, err.Error()), nil
+		}
+		return jsonOK(map[string]any{
+			"schedule": saved,
+			"timer":    timer,
+		}), nil
+
+	case "blago.time.pause":
+		mode := firstString(body, "mode")
+		note := firstString(body, "note")
+		res, err := p.PauseGlobalShift(ctx, actorID, mode, note)
+		if err != nil {
+			return jsonError(400, err.Error()), nil
+		}
+		return jsonOK(res), nil
+
+	case "blago.time.resume":
+		startNow, _ := body["start_now"].(bool)
+		res, err := p.ResumeGlobalShift(ctx, actorID, startNow)
 		if err != nil {
 			return jsonError(400, err.Error()), nil
 		}
