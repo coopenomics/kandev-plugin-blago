@@ -1635,7 +1635,7 @@
         const [me, setMe] = useState(null);
         const [loading, setLoading] = useState(true);
         const [projects, setProjects] = useState([]);
-        const [catalog, setCatalog] = useState({ workflows: [], repositories: [], agent_profiles: [] });
+        const [catalog, setCatalog] = useState({ workflows: [], repositories: [] });
         const [search, setSearch] = useState("");
         const [sidebarOpen, setSidebarOpen] = useState(true);
         const [selectedCompId, setSelectedCompId] = useState("");
@@ -1658,7 +1658,6 @@
         const [launchTitle, setLaunchTitle] = useState("");
         const [wfId, setWfId] = useState("");
         const [selRepos, setSelRepos] = useState([]);
-        const [agentProfId, setAgentProfId] = useState("");
         const [syncSubs, setSyncSubs] = useState(false);
         const [startAgent, setStartAgent] = useState(false);
         const [openBusy, setOpenBusy] = useState(false);
@@ -1700,7 +1699,7 @@
             ]);
             setMe(m);
             setProjects(p.projects || []);
-            setCatalog(c || { workflows: [], repositories: [], agent_profiles: [] });
+            setCatalog(c || { workflows: [], repositories: [] });
           } catch (err) {
             host.toast.error(err.message || "Ошибка загрузки Благороста");
           } finally {
@@ -1864,11 +1863,6 @@
           const fastWf = wfs.find((w) => (w.Name || w.name || "").toLowerCase().includes("быстрая")) || wfs[0];
           setWfId(fastWf ? (fastWf.ID || fastWf.id) : "");
           setLaunchTitle("");
-          const profs = catalog.agent_profiles || [];
-          const defProf = profs.find((p) => (p.Name || p.name || "").toLowerCase().includes("оркестратор"))
-            || profs.find((p) => (p.Name || p.name || "").toLowerCase().includes("gemini 4 neon"))
-            || profs[0];
-          if (!agentProfId && defProf) setAgentProfId(defProf.ID || defProf.id);
           const validRepoIds = new Set((catalog.repositories || []).map((r) => r.ID || r.id));
           const savedRepos = (compData.component.repo_ids || []).filter((rid) => validRepoIds.size === 0 || validRepoIds.has(rid));
           setSelRepos(savedRepos);
@@ -1887,7 +1881,6 @@
               component_id: compData.component.blago_id,
               title: launchTitle.trim(),
               workflow_id: wfId,
-              agent_profile_id: agentProfId,
               repo_ids: selRepos,
               sync_subtasks: syncSubs,
               start_agent: startAgent,
@@ -2584,23 +2577,6 @@
                           "Локальный исполнитель откроет основной репозиторий без worktree; дополнительные попадут в контекст задачи."
                         )
                       : null
-                  ),
-                  h(
-                    "label",
-                    { style: { display: "flex", flexDirection: "column", gap: "0.25rem" } },
-                    h("span", { style: { fontSize: "0.75rem", color: "var(--muted-foreground)" } }, "Профиль агента (необязательно)"),
-                    h(
-                      "select",
-                      { className: "kpb-select", value: agentProfId, onChange: (e) => setAgentProfId(e.target.value) },
-                      h("option", { value: "" }, "По умолчанию"),
-                      (catalog.agent_profiles || []).map((ap) => {
-                        const name = ap.Name || ap.name || ap.DisplayName || ap.ID || ap.id;
-                        const provider = ap.DisplayName && ap.DisplayName !== name ? ap.DisplayName : "";
-                        const model = ap.Model || ap.model || "";
-                        const extra = [provider, model].filter(Boolean).join(" · ");
-                        return h("option", { key: ap.ID || ap.id, value: ap.ID || ap.id }, extra ? `${name} (${extra})` : name);
-                      })
-                    )
                   ),
                   h(
                     "label",

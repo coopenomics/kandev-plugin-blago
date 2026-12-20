@@ -16,13 +16,12 @@ import (
 )
 
 type OpenComponentTaskRequest struct {
-	ComponentID    string   `json:"component_id"`
-	Title          string   `json:"title"`
-	WorkflowID     string   `json:"workflow_id"`
-	AgentProfileID string   `json:"agent_profile_id"`
-	RepoIDs        []string `json:"repo_ids"`
-	SyncSubtasks   bool     `json:"sync_subtasks"`
-	StartAgent     bool     `json:"start_agent"`
+	ComponentID  string   `json:"component_id"`
+	Title        string   `json:"title"`
+	WorkflowID   string   `json:"workflow_id"`
+	RepoIDs      []string `json:"repo_ids"`
+	SyncSubtasks bool     `json:"sync_subtasks"`
+	StartAgent   bool     `json:"start_agent"`
 }
 
 type OpenComponentTaskResult struct {
@@ -32,11 +31,10 @@ type OpenComponentTaskResult struct {
 }
 
 type LaunchIssueSubtaskRequest struct {
-	IssueID        string `json:"issue_id"`
-	ParentTaskID   string `json:"parent_task_id"`
-	WorkflowID     string `json:"workflow_id"`
-	AgentProfileID string `json:"agent_profile_id"`
-	StartAgent     bool   `json:"start_agent"`
+	IssueID      string `json:"issue_id"`
+	ParentTaskID string `json:"parent_task_id"`
+	WorkflowID   string `json:"workflow_id"`
+	StartAgent   bool   `json:"start_agent"`
 }
 
 type SaveArtifactRequest struct {
@@ -138,10 +136,6 @@ func (p *BlagoPlugin) OpenOrCreateComponentTask(ctx context.Context, userID, wor
 		Repositories: primaryRepos,
 		Metadata:     meta,
 	}
-	if strings.TrimSpace(req.AgentProfileID) != "" {
-		ap := strings.TrimSpace(req.AgentProfileID)
-		input.Launch = &pluginsdk.PluginTaskLaunchOptions{AgentProfileID: &ap}
-	}
 
 	created, err := host.Tasks().Create(ctx, input)
 	if err != nil {
@@ -170,7 +164,7 @@ func (p *BlagoPlugin) OpenOrCreateComponentTask(ctx context.Context, userID, wor
 
 	createdSubs := 0
 	if req.SyncSubtasks {
-		createdSubs, _ = p.syncComponentSubtasksLocked(ctx, userID, workspaceID, comp, created.ID, req.AgentProfileID)
+		createdSubs, _ = p.syncComponentSubtasksLocked(ctx, userID, workspaceID, comp, created.ID)
 	}
 	return &OpenComponentTaskResult{
 		Task:            created,
@@ -179,7 +173,7 @@ func (p *BlagoPlugin) OpenOrCreateComponentTask(ctx context.Context, userID, wor
 	}, nil
 }
 
-func (p *BlagoPlugin) syncComponentSubtasksLocked(ctx context.Context, userID, workspaceID string, comp *Component, rootTaskID, agentProfileID string) (int, error) {
+func (p *BlagoPlugin) syncComponentSubtasksLocked(ctx context.Context, userID, workspaceID string, comp *Component, rootTaskID string) (int, error) {
 	issues := p.getComponentIssues(ctx, userID, comp.BlagoID)
 	devWf, err := p.pickDefaultWorkflow(ctx, workspaceID, true)
 	if err != nil {
@@ -196,7 +190,7 @@ func (p *BlagoPlugin) syncComponentSubtasksLocked(ctx context.Context, userID, w
 		if strings.Contains(iss.Title, "Управление производством") || strings.Contains(iss.Title, "[MASTER]") {
 			continue
 		}
-		if _, cerr := p.createSubtaskForIssue(ctx, workspaceID, comp, rootTaskID, devWf.ID, agentProfileID, iss, false); cerr == nil {
+		if _, cerr := p.createSubtaskForIssue(ctx, workspaceID, comp, rootTaskID, devWf.ID, iss, false); cerr == nil {
 			count++
 		}
 	}
@@ -256,7 +250,7 @@ func (p *BlagoPlugin) LaunchIssueSubtask(ctx context.Context, userID, workspaceI
 		}
 		workflowID = wf.ID
 	}
-	return p.createSubtaskForIssue(ctx, workspaceID, comp, parentTaskID, workflowID, req.AgentProfileID, *target, req.StartAgent)
+	return p.createSubtaskForIssue(ctx, workspaceID, comp, parentTaskID, workflowID, *target, req.StartAgent)
 }
 
 func (p *BlagoPlugin) listHydratedComponentTasks(ctx context.Context, workspaceID string, comp *Component) ([]ComponentTask, error) {
@@ -709,7 +703,7 @@ func (p *BlagoPlugin) createSubtaskForIssue(
 	ctx context.Context,
 	workspaceID string,
 	comp *Component,
-	parentTaskID, workflowID, agentProfileID string,
+	parentTaskID, workflowID string,
 	iss BlagoIssue,
 	startAgent bool,
 ) (*pluginsdk.Task, error) {
@@ -749,10 +743,6 @@ func (p *BlagoPlugin) createSubtaskForIssue(
 		StartAgent:   startAgent,
 		Repositories: primaryRepos,
 		Metadata:     meta,
-	}
-	if strings.TrimSpace(agentProfileID) != "" {
-		ap := strings.TrimSpace(agentProfileID)
-		input.Launch = &pluginsdk.PluginTaskLaunchOptions{AgentProfileID: &ap}
 	}
 	created, err := host.Tasks().Create(ctx, input)
 	if err != nil {

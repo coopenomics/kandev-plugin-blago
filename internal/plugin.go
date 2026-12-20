@@ -534,11 +534,9 @@ func (p *BlagoPlugin) handleCatalogAction(ctx context.Context, workspaceID strin
 	}
 	wfs, _, _ := host.Workflows().List(ctx, workspaceID, pluginsdk.Page{Limit: 100})
 	repos, _, _ := host.Repositories().List(ctx, workspaceID, pluginsdk.Page{Limit: 100})
-	profiles, _, _ := host.AgentProfiles().List(ctx, pluginsdk.Page{Limit: 100})
 	return jsonOK(map[string]any{
-		"workflows":      wfs,
-		"repositories":   repos,
-		"agent_profiles": profiles,
+		"workflows":    wfs,
+		"repositories": repos,
 	}), nil
 }
 
@@ -676,7 +674,7 @@ func (p *BlagoPlugin) InvokeAgentTool(ctx context.Context, req *pluginsdk.AgentT
 		if comp.RootTaskID == "" {
 			return toolError("component has no linked BLAGODEV root task yet"), nil
 		}
-		n, err := p.syncComponentSubtasksLocked(ctx, userID, req.Context.WorkspaceID, comp, comp.RootTaskID, "")
+		n, err := p.syncComponentSubtasksLocked(ctx, userID, req.Context.WorkspaceID, comp, comp.RootTaskID)
 		if err != nil {
 			return toolError(err.Error()), nil
 		}
