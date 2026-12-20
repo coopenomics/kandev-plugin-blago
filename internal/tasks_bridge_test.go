@@ -798,11 +798,9 @@ func TestCleanGeneratedTitle(t *testing.T) {
 func TestFallbackTitleFromMessage_StripsConversationalFillers(t *testing.T) {
 	msg := "Слушай, ну короче, нужно настроить календарь рабочего времени для таймера Мастера и выпустить релиз"
 	got := fallbackTitleFromMessage(msg)
-	if strings.HasPrefix(strings.ToLower(got), "слушай") || strings.HasPrefix(strings.ToLower(got), "ну") || strings.HasPrefix(strings.ToLower(got), "короче") {
-		t.Fatalf("fallbackTitleFromMessage kept conversational filler: %q", got)
-	}
-	if !strings.HasPrefix(got, "Нужно настроить календарь") {
-		t.Fatalf("unexpected fallback title: %q", got)
+	want := "Нужно настроить календарь рабочего времени"
+	if got != want {
+		t.Fatalf("fallbackTitleFromMessage() = %q, want %q", got, want)
 	}
 	if len([]rune(got)) > 44 {
 		t.Fatalf("fallback title too long (%d runes): %q", len([]rune(got)), got)
