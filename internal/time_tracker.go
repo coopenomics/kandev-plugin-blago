@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"gopkg.in/yaml.v3"
 )
 
@@ -231,7 +232,7 @@ func (p *BlagoPlugin) finishShiftLocked(ctx context.Context, sh *MasterShift, st
 		if acts[i].Minutes <= 0 {
 			continue
 		}
-		logID := fmt.Sprintf("mt-%d-%d", time.Now().UnixNano(), i)
+		logID := "mt-" + uuid.NewString()
 		issueID := ""
 		if comp != nil {
 			issueID = comp.MasterTimeIssueID
@@ -377,7 +378,7 @@ func (p *BlagoPlugin) StartMasterTimer(ctx context.Context, userID, componentID 
 		return nil, fmt.Errorf("компонент #%s не найден", componentID)
 	}
 	_, err = p.store.CreateMasterTimeLog(ctx, MasterTimeLog{
-		ID:               fmt.Sprintf("mt-%d", time.Now().UnixNano()),
+		ID:               "mt-" + uuid.NewString(),
 		ComponentBlagoID: componentID,
 		UserID:           userID,
 		BlagoIssueID:     comp.MasterTimeIssueID,
@@ -426,7 +427,7 @@ func (p *BlagoPlugin) LogManualMasterTime(ctx context.Context, userID, component
 		return nil, fmt.Errorf("компонент #%s не найден", componentID)
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	id := fmt.Sprintf("mt-%d", time.Now().UnixNano())
+	id := "mt-" + uuid.NewString()
 	_, err = p.store.CreateMasterTimeLog(ctx, MasterTimeLog{
 		ID:               id,
 		ComponentBlagoID: componentID,
@@ -487,22 +488,42 @@ func (p *BlagoPlugin) pushMasterTimeAsync(userID, componentID, logID string, min
 		return
 	}
 
-	// Find issue markdown file in user's BlagoDir, increment fact_hours (and ensure username in creators)
-	// in frontmatter only (never write time entries into the issue body), then push via blago CLI.
-	issueFile := findIssueFile(acct.BlagoDir, issueID)
-	if issueFile == "" {
-		log.Printf("[blago-plugin] pushMasterTimeAsync(%s): issue file not found for %s in %s", componentID, issueID, acct.BlagoDir)
-	} else if uerr := applyFactHoursDelta(issueFile, acct.BlagoUsername, minutes); uerr != nil {
-		log.Printf("[blago-plugin] pushMasterTimeAsync(%s): applyFactHoursDelta(%s) failed: %v", componentID, issueFile, uerr)
-	} else if rel, rerr := filepath.Rel(acct.BlagoDir, issueFile); rerr != nil {
-		log.Printf("[blago-plugin] pushMasterTimeAsync(%s): filepath.Rel(%s) failed: %v", componentID, issueFile, rerr)
-	} else if perr := tr.PushPaths(ctx, []string{rel}); perr != nil {
-		log.Printf("[blago-plugin] pushMasterTimeAsync(%s): PushPaths(%s) failed: %v", componentID, rel, perr)
-	} else {
-		_ = p.store.FinishMasterTimeLog(ctx, logID, issueID, time.Now().UTC().Format(time.RFC3339), minutes, note, true)
-		return
+	// Mutate frontmatter and push atomically inside the user's FIFO blago CLI queue
+	// so concurrent component allocations or background pulls cannot race on issueFile.
+	synced := false
+	opErr := tr.Run(ctx, func(_ context.Context, runCLI func(args ...string) (string, error)) error {
+		issueFile := findIssueFile(acct.BlagoDir, issueID)
+		if issueFile == "" {
+			return fmt.Errorf("issue file not found for %s in %s", issueID, acct.BlagoDir)
+		}
+		rel, rerr := filepath.Rel(acct.BlagoDir, issueFile)
+		if rerr != nil {
+			return rerr
+		}
+		prevRaw, rerr := os.ReadFile(issueFile)
+		if rerr != nil {
+			return rerr
+		}
+		if uerr := applyFactHoursDelta(issueFile, acct.BlagoUsername, minutes); uerr != nil {
+			return uerr
+		}
+		_, _ = runCLI("remove", "--all")
+		if _, aerr := runCLI("add", rel); aerr != nil {
+			_ = os.WriteFile(issueFile, prevRaw, 0o644)
+			return aerr
+		}
+		if _, perr := runCLI("push"); perr != nil {
+			_ = os.WriteFile(issueFile, prevRaw, 0o644)
+			_, _ = runCLI("remove", rel)
+			return perr
+		}
+		synced = true
+		return nil
+	})
+	if opErr != nil {
+		log.Printf("[blago-plugin] pushMasterTimeAsync(%s): sync failed: %v", componentID, opErr)
 	}
-	_ = p.store.FinishMasterTimeLog(ctx, logID, issueID, time.Now().UTC().Format(time.RFC3339), minutes, note, false)
+	_ = p.store.UpdateMasterTimeLogSync(ctx, logID, issueID, synced)
 }
 
 func applyFactHoursDelta(issueFile, username string, minutes int) error {

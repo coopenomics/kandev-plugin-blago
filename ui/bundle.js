@@ -457,9 +457,15 @@
       .replace(/\*([^*]+)\*/g, "<em>$1</em>");
   }
 
-  function elapsedMinutes(startedAt) {
+  function elapsedMinutes(startedAt, capAt) {
     if (!startedAt) return 0;
-    const ms = Date.now() - new Date(startedAt).getTime();
+    let endMs = Date.now();
+    if (capAt) {
+      const capMs = new Date(capAt).getTime();
+      if (!Number.isNaN(capMs) && capMs < endMs) endMs = capMs;
+    }
+    const ms = endMs - new Date(startedAt).getTime();
+    if (ms <= 0) return 0;
     const m = Math.round(ms / 60000);
     return m > 0 ? m : 1;
   }
@@ -700,7 +706,7 @@
           return await callAction(primaryKey, body || {});
         } catch (err) {
           const msg = String((err && err.message) || err || "").toLowerCase();
-          if (msg.includes("not found") || msg.includes("404")) {
+          if ((err && err.status === 404) || msg.includes("not found") || msg.includes("404") || msg.includes("unknown action") || msg.includes("not registered")) {
             useTimeManualFallback = true;
             return callAction("blago.time.manual", Object.assign({ op }, body || {}));
           }
@@ -727,8 +733,8 @@
         const registerModalHost = () => {
           const id = `mh-${nextHostSeq++}`;
           modalHosts.push(id);
-          if (state.modalHostId !== modalHosts[0]) {
-            state = Object.assign({}, state, { modalHostId: modalHosts[0] });
+          if (!state.modalHostId || !modalHosts.includes(state.modalHostId)) {
+            state = Object.assign({}, state, { modalHostId: modalHosts[modalHosts.length - 1] });
             emit();
           }
           return {
@@ -736,8 +742,8 @@
             unregister: () => {
               const idx = modalHosts.indexOf(id);
               if (idx >= 0) modalHosts.splice(idx, 1);
-              const nextOwner = modalHosts[0] || "";
-              if (state.modalHostId !== nextOwner) {
+              if (state.modalHostId === id || !modalHosts.includes(state.modalHostId)) {
+                const nextOwner = modalHosts[modalHosts.length - 1] || "";
                 state = Object.assign({}, state, { modalHostId: nextOwner });
                 emit();
               }
@@ -771,8 +777,11 @@
           emit();
         };
 
-        const openScheduleModal = () => {
-          state = Object.assign({}, state, { scheduleModalOpen: true });
+        const openScheduleModal = (preferredHostId) => {
+          const owner = (preferredHostId && modalHosts.includes(preferredHostId))
+            ? preferredHostId
+            : (modalHosts[modalHosts.length - 1] || state.modalHostId);
+          state = Object.assign({}, state, { scheduleModalOpen: true, modalHostId: owner });
           emit();
           refreshIfStale(3000);
         };
@@ -895,14 +904,14 @@
 
         const openSchedule = (e) => {
           if (e) e.stopPropagation();
-          timerStore.openScheduleModal();
+          timerStore.openScheduleModal(hostId);
         };
 
         const startGlobalShift = async (e) => {
           e.stopPropagation();
           if (busy) return;
           if (!configured) {
-            timerStore.openScheduleModal();
+            timerStore.openScheduleModal(hostId);
             return;
           }
           setBusy(true);
@@ -951,13 +960,14 @@
               });
               const stopRes = res && res.stop_result;
               const allocs = (stopRes && stopRes.allocations) || [];
-              const pauseClock = res && res.timer && res.timer.schedule && res.timer.schedule.paused_until
+              const wasPaused = !!(res && res.timer && res.timer.is_paused);
+              const pauseClock = wasPaused && res.timer.schedule && res.timer.schedule.paused_until
                 ? formatClockTime(res.timer.schedule.paused_until, tz)
                 : "";
               const pauseSuffix = pauseClock ? ` · пауза до ${pauseClock}` : "";
               if (allocs.length === 0) {
                 host.toast.info(
-                  `Смена на паузе (${(stopRes && stopRes.total_minutes) || 0} мин): активности по компонентам не было${pauseSuffix}`
+                  `${wasPaused ? "Смена на паузе" : "Смена остановлена"} (${(stopRes && stopRes.total_minutes) || 0} мин): активности по компонентам не было${pauseSuffix}`
                 );
               } else {
                 const summary = allocs
@@ -1012,23 +1022,33 @@
 
         const shift = activeTimer && activeTimer.active_shift;
         const activeLog = activeTimer && activeTimer.active_log;
+        const autoMode = !!(sched && sched.enabled);
+
+        useEffect(() => {
+          if (!shift || !shift.auto_stop_at) return;
+          const stopMs = new Date(shift.auto_stop_at).getTime();
+          if (!Number.isNaN(stopMs) && Date.now() >= stopMs) {
+            timerStore.refreshIfStale(3000);
+          }
+        }, [shift && shift.auto_stop_at, snap.tick]);
 
         if (shift) {
-          const totalMins = elapsedMinutes(shift.started_at);
+          const totalMins = elapsedMinutes(shift.started_at, shift.auto_stop_at);
           const shiftActs = (activeTimer && activeTimer.activities) || [];
           const allocs = computeShiftAllocations(totalMins, shiftActs);
           const totalEvents = shiftActs.reduce((acc, a) => acc + (a.events_count || 0), 0);
           const stopClock = shift.auto_stop_at ? formatClockTime(shift.auto_stop_at, tz) : "";
           const todayWithActive = workedToday + totalMins;
+          const actionIcon = autoMode ? "⏸" : "■";
 
           const fallbackTitle = allocs.length > 0
             ? `Распределение (${totalMins} мин${stopClock ? `, автостоп в ${stopClock}` : ""}): ` +
               allocs.map((a) => `#${a.component_blago_id} ${a.component_title || ""} — ${a.minutes} мин (${formatHours(a.minutes)})`).join("; ")
-            : `Смена Мастера (${totalMins} мин${stopClock ? `, автостоп в ${stopClock}` : ""}). Нажмите для паузы.`;
+            : `Смена Мастера (${totalMins} мин${stopClock ? `, автостоп в ${stopClock}` : ""}). Нажмите, чтобы ${autoMode ? "поставить на паузу" : "остановить"}.`;
 
           const chipLabel = stopClock
-            ? `⏸ ${totalMins}м · до ${stopClock}`
-            : `⏸ ${totalMins}м${shiftActs.length > 0 ? ` (${shiftActs.length} комп.)` : ""}`;
+            ? `${actionIcon} ${totalMins}м · до ${stopClock}`
+            : `${actionIcon} ${totalMins}м${shiftActs.length > 0 ? ` (${shiftActs.length} комп.)` : ""}`;
 
           const btn = h(
             "button",
@@ -1087,8 +1107,10 @@
               "div",
               { className: "kpb-timer-tip-foot" },
               allocs.length > 0
-                ? `По событиям: ${totalEvents} · Нажмите, чтобы поставить на паузу и зафиксировать`
-                : "Нажмите, чтобы поставить смену на паузу"
+                ? `По событиям: ${totalEvents} · Нажмите, чтобы ${autoMode ? "поставить на паузу" : "остановить"} и зафиксировать`
+                : autoMode
+                  ? "Нажмите, чтобы поставить смену на паузу"
+                  : "Нажмите, чтобы остановить смену"
             )
           );
 
@@ -1246,15 +1268,15 @@
               type: "button",
               className: "kpb-chip",
               disabled: busy,
-              title: UI.Tooltip ? undefined : "Запустить смену Мастера (с автостопом по графику/лимиту)",
-              onClick: startGlobalShift,
+              title: UI.Tooltip ? undefined : (dailyLimitReached ? "Дневной лимит выполнен. Нажмите, чтобы изменить график." : "Запустить смену Мастера (с автостопом по графику/лимиту)"),
+              onClick: dailyLimitReached ? openSchedule : startGlobalShift,
             },
-            "▶ Старт"
+            dailyLimitReached ? `✓ Лимит · ${formatHours(workedToday)}` : "▶ Старт"
           );
           const tipContent = h(
             "div",
             { className: "kpb-timer-tip" },
-            h("div", { style: { fontWeight: 600 } }, "Таймер Мастера (ручной режим)"),
+            h("div", { style: { fontWeight: 600 } }, dailyLimitReached ? "Дневной лимит выполнен" : "Таймер Мастера (ручной режим)"),
             h(
               "div",
               { style: { color: "var(--muted-foreground)" } },
@@ -1280,17 +1302,34 @@
         const activeTimer = snap.activeTimer;
         const [draft, setDraft] = useState(() => makeDefaultSchedule(detectBrowserTimezone()));
         const [maxHoursInput, setMaxHoursInput] = useState("8");
+        const [dirty, setDirty] = useState(false);
         const [saving, setSaving] = useState(false);
         const [errMsg, setErrMsg] = useState("");
+        const schedSyncKey = activeTimer && activeTimer.schedule
+          ? `${activeTimer.schedule.updated_at || "loaded"}:${activeTimer.schedule.max_daily_minutes}:${activeTimer.schedule.enabled}`
+          : "";
 
         useEffect(() => {
-          if (!isOpen) return;
+          if (!isOpen) {
+            setDirty(false);
+            return;
+          }
           setErrMsg("");
+          setDirty(false);
           const src = activeTimer && activeTimer.schedule;
           const next = cloneSchedule(src);
           setDraft(next);
           setMaxHoursInput(next.max_daily_minutes > 0 ? String(Math.round((next.max_daily_minutes / 60) * 100) / 100) : "0");
         }, [isOpen]);
+
+        useEffect(() => {
+          if (!isOpen || dirty || !schedSyncKey) return;
+          const src = activeTimer && activeTimer.schedule;
+          if (!src) return;
+          const next = cloneSchedule(src);
+          setDraft(next);
+          setMaxHoursInput(next.max_daily_minutes > 0 ? String(Math.round((next.max_daily_minutes / 60) * 100) / 100) : "0");
+        }, [isOpen, dirty, schedSyncKey]);
 
         if (!isOpen) return null;
 
@@ -1300,6 +1339,7 @@
         if (draft.timezone && !tzOptions.includes(draft.timezone)) tzOptions.unshift(draft.timezone);
 
         const updateDay = (key, patch) => {
+          setDirty(true);
           setDraft((prev) => {
             const nextDays = Object.assign({}, prev.days);
             nextDays[key] = Object.assign({}, nextDays[key], patch);
@@ -1308,6 +1348,7 @@
         };
 
         const applyPreset = (workDays, start, end, limitHours) => {
+          setDirty(true);
           setDraft((prev) => {
             const nextDays = {};
             WEEKDAYS.forEach((w) => {
@@ -1362,7 +1403,8 @@
             const res = await callTimeAction("blago.time.pause", "pause", { mode: "today" });
             if (res && res.timer) timerStore.setActiveTimer(res.timer);
             else await timerStore.refresh();
-            host.toast.info("Смена поставлена на паузу до конца рабочего дня");
+            const wasPaused = !!(res && res.timer && res.timer.is_paused);
+            host.toast.info(wasPaused ? "Смена поставлена на паузу до конца рабочего дня" : "Смена остановлена");
             timerStore.closeScheduleModal();
           } catch (err) {
             setErrMsg(err.message || "Не удалось поставить на паузу");
@@ -1390,8 +1432,9 @@
         const shift = activeTimer && activeTimer.active_shift;
         const isPaused = !!(activeTimer && activeTimer.is_paused);
         const workedToday = (activeTimer && activeTimer.worked_today_minutes) || 0;
-        const activeElapsed = shift ? elapsedMinutes(shift.started_at) : 0;
+        const activeElapsed = shift ? elapsedMinutes(shift.started_at, shift.auto_stop_at) : 0;
         const totalToday = workedToday + activeElapsed;
+        const savedAutoEnabled = !!(activeTimer && activeTimer.schedule && activeTimer.schedule.enabled);
         const tz = (activeTimer && activeTimer.schedule && activeTimer.schedule.timezone) || draft.timezone;
         const stopClock = shift && shift.auto_stop_at ? formatClockTime(shift.auto_stop_at, tz) : "";
         const pauseClock = activeTimer && activeTimer.schedule && activeTimer.schedule.paused_until
@@ -1439,7 +1482,10 @@
               h("input", {
                 type: "checkbox",
                 checked: !!draft.enabled,
-                onChange: (e) => setDraft((prev) => Object.assign({}, prev, { enabled: e.target.checked })),
+                onChange: (e) => {
+                  setDirty(true);
+                  setDraft((prev) => Object.assign({}, prev, { enabled: e.target.checked }));
+                },
               }),
               h("span", { style: { fontWeight: 500 } }, "Автоматически включать и выключать смену по расписанию")
             ),
@@ -1457,7 +1503,10 @@
                   max: 24,
                   step: 0.5,
                   value: maxHoursInput,
-                  onChange: (e) => setMaxHoursInput(e.target.value),
+                  onChange: (e) => {
+                    setDirty(true);
+                    setMaxHoursInput(e.target.value);
+                  },
                 })
               ),
               h(
@@ -1469,7 +1518,10 @@
                   {
                     className: "kpb-select",
                     value: draft.timezone,
-                    onChange: (e) => setDraft((prev) => Object.assign({}, prev, { timezone: e.target.value })),
+                    onChange: (e) => {
+                      setDirty(true);
+                      setDraft((prev) => Object.assign({}, prev, { timezone: e.target.value }));
+                    },
                   },
                   tzOptions.map((item) => h("option", { key: item, value: item }, item))
                 )
@@ -1536,8 +1588,8 @@
               h(
                 "div",
                 { className: "kpb-row" },
-                activeTimer && activeTimer.schedule_configured && (shift || (activeTimer.in_work_window && !isPaused))
-                  ? h("button", { type: "button", className: "kpb-btn", disabled: saving, onClick: handleQuickPause }, "⏸ Пауза на сегодня")
+                activeTimer && activeTimer.schedule_configured && (shift || (savedAutoEnabled && activeTimer.in_work_window && !isPaused))
+                  ? h("button", { type: "button", className: "kpb-btn", disabled: saving, onClick: handleQuickPause }, shift && !savedAutoEnabled ? "■ Остановить смену" : "⏸ Пауза на сегодня")
                   : null,
                 activeTimer && activeTimer.schedule_configured && isPaused
                   ? h("button", { type: "button", className: "kpb-btn", disabled: saving, onClick: handleQuickResume }, "▶ Снять паузу")
@@ -1817,7 +1869,9 @@
             || profs.find((p) => (p.Name || p.name || "").toLowerCase().includes("gemini 4 neon"))
             || profs[0];
           if (!agentProfId && defProf) setAgentProfId(defProf.ID || defProf.id);
-          setSelRepos(compData.component.repo_ids || []);
+          const validRepoIds = new Set((catalog.repositories || []).map((r) => r.ID || r.id));
+          const savedRepos = (compData.component.repo_ids || []).filter((rid) => validRepoIds.size === 0 || validRepoIds.has(rid));
+          setSelRepos(savedRepos);
           setOpenModal(true);
         };
 

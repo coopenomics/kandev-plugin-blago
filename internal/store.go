@@ -612,6 +612,18 @@ func (s *Store) FinishMasterTimeLog(ctx context.Context, id, issueID, stoppedAt 
 	return err
 }
 
+func (s *Store) UpdateMasterTimeLogSync(ctx context.Context, id, issueID string, synced bool) error {
+	syncInt := 0
+	if synced {
+		syncInt = 1
+	}
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE master_time_logs SET blago_issue_id = ?, synced_to_blago = ?
+		WHERE id = ?
+	`, issueID, syncInt, id)
+	return err
+}
+
 func (s *Store) ListMasterTimeLogs(ctx context.Context, componentBlagoID string) ([]MasterTimeLog, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, component_blago_id, user_id, blago_issue_id, started_at, stopped_at, minutes, note, synced_to_blago

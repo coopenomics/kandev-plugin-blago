@@ -296,11 +296,14 @@ func (p *BlagoPlugin) listHydratedComponentTasks(ctx context.Context, workspaceI
 			if gerr != nil || t == nil {
 				continue
 			}
-			// Auto-title generic component tasks from first user message if possible
-			if updatedTitle := p.maybeAutoTitleComponentTask(ctx, comp, t, ""); updatedTitle != "" {
-				t.Title = updatedTitle
-				if issLink, lerr := p.store.GetIssueLinkByTaskID(ctx, ct.TaskID); lerr == nil && issLink != nil {
-					taskIssues[ct.TaskID] = issLink.BlagoID
+			// Dispatch auto-titling asynchronously so opening a component on /blago never blocks on LLM calls.
+			if t.ArchivedAt == nil {
+				defaultTitle := truncateTaskTitle(fmt.Sprintf("[#%s] %s", comp.BlagoID, comp.Title))
+				curTitle := strings.TrimSpace(t.Title)
+				linkedID := taskIssues[ct.TaskID]
+				needsIssue := linkedID == "" && !isFullReleaseWorkflowName(wfNames[t.WorkflowID])
+				if curTitle == defaultTitle || needsIssue || !strings.Contains(curTitle, "[#"+comp.BlagoID+"]") || (linkedID != "" && !strings.Contains(curTitle, "["+linkedID+"]")) {
+					p.scheduleAutoTitle(comp.BlagoID, t.ID, "")
 				}
 			}
 			ct.Title = t.Title
@@ -470,8 +473,12 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 		return ""
 	}
 
-	// Re-fetch task & link state in case the user or agent already renamed the task or created an issue
+	// Re-fetch link & task state in case the user or agent already created an issue or renamed the task
 	// while the utility agent was generating the title.
+	if freshLink, _ := p.store.GetIssueLinkByTaskID(ctx, t.ID); freshLink != nil && freshLink.BlagoID != "" {
+		linkedIssueID = freshLink.BlagoID
+		needsIssue = false
+	}
 	if fresh, ferr := host.Tasks().Get(ctx, t.ID); ferr == nil && fresh != nil {
 		t = fresh
 		curTitle = strings.TrimSpace(fresh.Title)
@@ -480,10 +487,6 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 				shortTitle = stripped
 			}
 		}
-	}
-	if freshLink, _ := p.store.GetIssueLinkByTaskID(ctx, t.ID); freshLink != nil && freshLink.BlagoID != "" {
-		linkedIssueID = freshLink.BlagoID
-		needsIssue = false
 	}
 
 	if needsIssue {
@@ -664,22 +667,19 @@ func truncateWords(s string, maxRunes int) string {
 var generatedTitlePrefixRE = regexp.MustCompile(`(?i)^(заголовок|название|тема|задача|title)\s*:\s*`)
 
 func cleanGeneratedTitle(s string) string {
-	var picked string
 	for _, rawLine := range strings.Split(s, "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "```") {
 			continue
 		}
-		picked = line
-		break
+		line = generatedTitlePrefixRE.ReplaceAllString(line, "")
+		line = strings.Trim(line, `"'«»`+"`*#.-•— ")
+		line = strings.Join(strings.Fields(line), " ")
+		if line != "" {
+			return truncateWords(line, 44)
+		}
 	}
-	if picked == "" {
-		return ""
-	}
-	picked = generatedTitlePrefixRE.ReplaceAllString(picked, "")
-	picked = strings.Trim(picked, `"'«»`+"`*#.-•— ")
-	picked = strings.Join(strings.Fields(picked), " ")
-	return truncateWords(picked, 44)
+	return ""
 }
 
 var conversationalFillerRE = regexp.MustCompile(`(?i)^(слушай|слушайте|привет|здравствуй|здравствуйте|добрый день|доброе утро|добрый вечер|короче говоря|короче|значит|в общем|смотри|смотрите|давай|давайте|пожалуйста|ну|вот|так|ок|окей|ладно|тут|есть еще кое-что|есть ещё кое-что)(?:[\s,:;.!?—-]+|$)`)
