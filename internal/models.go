@@ -96,12 +96,36 @@ type MasterTimeSummary struct {
 }
 
 type GlobalActiveTimer struct {
-	ActiveLog      *MasterTimeLog      `json:"active_log,omitempty"`
-	ActiveShift    *MasterShift        `json:"active_shift,omitempty"`
-	Activities     []ShiftActivityItem `json:"activities,omitempty"`
-	ComponentTitle string              `json:"component_title,omitempty"`
-	ProjectBlagoID string              `json:"project_blago_id,omitempty"`
-	ProjectTitle   string              `json:"project_title,omitempty"`
+	ActiveLog          *MasterTimeLog      `json:"active_log,omitempty"`
+	ActiveShift        *MasterShift        `json:"active_shift,omitempty"`
+	Activities         []ShiftActivityItem `json:"activities,omitempty"`
+	ComponentTitle     string              `json:"component_title,omitempty"`
+	ProjectBlagoID     string              `json:"project_blago_id,omitempty"`
+	ProjectTitle       string              `json:"project_title,omitempty"`
+	Schedule           *MasterSchedule     `json:"schedule,omitempty"`
+	ScheduleConfigured bool                `json:"schedule_configured"`
+	WorkedTodayMinutes int                 `json:"worked_today_minutes"`
+	IsPaused           bool                `json:"is_paused"`
+	InWorkWindow       bool                `json:"in_work_window"`
+	CurrentWindowEnd   string              `json:"current_window_end,omitempty"`
+	NextAutoStartAt    string              `json:"next_auto_start_at,omitempty"`
+	DailyLimitReached  bool                `json:"daily_limit_reached"`
+}
+
+type MasterScheduleDay struct {
+	Enabled bool   `json:"enabled"`
+	Start   string `json:"start"` // "HH:MM"
+	End     string `json:"end"`   // "HH:MM"
+}
+
+type MasterSchedule struct {
+	UserID          string                       `json:"user_id"`
+	Enabled         bool                         `json:"enabled"`
+	Timezone        string                       `json:"timezone"`
+	MaxDailyMinutes int                          `json:"max_daily_minutes"`
+	Days            map[string]MasterScheduleDay `json:"days"`
+	PausedUntil     string                       `json:"paused_until,omitempty"`
+	UpdatedAt       string                       `json:"updated_at,omitempty"`
 }
 
 type MasterShift struct {
@@ -109,6 +133,8 @@ type MasterShift struct {
 	UserID       string `json:"user_id"`
 	StartedAt    string `json:"started_at"`
 	StoppedAt    string `json:"stopped_at,omitempty"`
+	AutoStopAt   string `json:"auto_stop_at,omitempty"`
+	Source       string `json:"source,omitempty"` // "auto" | "manual"
 	TotalMinutes int    `json:"total_minutes"`
 	Note         string `json:"note,omitempty"`
 }
@@ -125,6 +151,11 @@ type ShiftStopResult struct {
 	Shift        *MasterShift        `json:"shift"`
 	TotalMinutes int                 `json:"total_minutes"`
 	Allocations  []ShiftActivityItem `json:"allocations"`
+}
+
+type ShiftPauseResult struct {
+	StopResult *ShiftStopResult   `json:"stop_result,omitempty"`
+	Timer      *GlobalActiveTimer `json:"timer"`
 }
 
 type ChatMessageFile struct {

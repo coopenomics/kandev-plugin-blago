@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/kdlbs/kandev/pluginsdk"
 )
@@ -327,12 +328,17 @@ func (p *BlagoPlugin) listHydratedComponentTasks(ctx context.Context, workspaceI
 	return out, nil
 }
 
+var (
+	utilityTitleTimeout    = 60 * time.Second
+	utilityTitleRetryDelay = 2 * time.Second
+)
+
 func (p *BlagoPlugin) scheduleAutoTitle(componentBlagoID, taskID, candidateMsg string) {
 	if p.Host() == nil || componentBlagoID == "" || taskID == "" {
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
 		comp, cerr := p.store.GetComponent(ctx, componentBlagoID)
 		if cerr != nil || comp == nil {
@@ -344,6 +350,43 @@ func (p *BlagoPlugin) scheduleAutoTitle(componentBlagoID, taskID, candidateMsg s
 		}
 		_ = p.maybeAutoTitleComponentTask(ctx, comp, t, candidateMsg)
 	}()
+}
+
+type utilityAgentInvoker interface {
+	InvokeUtilityAgent(ctx context.Context, prompt string, options ...pluginsdk.UtilityAgentOptions) (string, error)
+}
+
+func (p *BlagoPlugin) generateTitleViaUtilityAgent(ctx context.Context, host utilityAgentInvoker, taskID, userMsg string) string {
+	prompt := fmt.Sprintf(
+		"Сформулируй краткий содержательный заголовок задачи на русском языке по смыслу сообщения пользователя (3–7 слов, до 44 символов). Игнорируй приветствия, обращения и вводные слова вроде «слушай», «привет», «ну», «короче». С заглавной буквы только первое слово и имена собственные. Верни ТОЛЬКО одну строку с заголовком, без кавычек, без точки в конце, без префиксов и пояснений.\n\n%s",
+		truncateRunes(userMsg, 1500),
+	)
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return ""
+			case <-time.After(utilityTitleRetryDelay):
+			}
+		}
+		start := time.Now()
+		uCtx, cancel := context.WithTimeout(ctx, utilityTitleTimeout)
+		resp, uerr := host.InvokeUtilityAgent(uCtx, prompt)
+		cancel()
+		if uerr == nil {
+			if title := cleanGeneratedTitle(resp); title != "" {
+				return title
+			}
+			log.Printf("[blago-plugin] autoTitle(%s): utility agent returned empty title (attempt %d, raw=%q)", taskID, attempt+1, truncateRunes(resp, 120))
+		} else {
+			log.Printf("[blago-plugin] autoTitle(%s): InvokeUtilityAgent failed (attempt %d, elapsed=%s): %v", taskID, attempt+1, time.Since(start).Round(time.Millisecond), uerr)
+		}
+		// Only retry on fast transient errors (e.g. host utility instance restarting), not after a full timeout.
+		if time.Since(start) >= 15*time.Second || ctx.Err() != nil {
+			break
+		}
+	}
+	return ""
 }
 
 func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Component, t *pluginsdk.Task, candidateMsg string) string {
@@ -408,18 +451,9 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 		if firstUserMsg == "" {
 			return ""
 		}
-		prompt := fmt.Sprintf(
-			"Сформулируй короткий заголовок задачи на русском языке (4-7 слов, с заглавной буквы только первое слово и имена собственные, без кавычек, без точки в конце, без префиксов и номеров) по этому сообщению пользователя:\n\n%s",
-			truncateRunes(firstUserMsg, 600),
-		)
-		uCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-		resp, uerr := host.InvokeUtilityAgent(uCtx, prompt)
-		cancel()
-		if uerr == nil {
-			shortTitle = cleanGeneratedTitle(resp)
-		}
+		shortTitle = p.generateTitleViaUtilityAgent(ctx, host, t.ID, firstUserMsg)
 		if shortTitle == "" {
-			shortTitle = cleanGeneratedTitle(truncateRunes(firstUserMsg, 44))
+			shortTitle = fallbackTitleFromMessage(firstUserMsg)
 		}
 	} else {
 		shortTitle = stripTitleBrackets(curTitle, comp.BlagoID, linkedIssueID)
@@ -429,6 +463,22 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 	}
 	if shortTitle == "" {
 		return ""
+	}
+
+	// Re-fetch task & link state in case the user or agent already renamed the task or created an issue
+	// while the utility agent was generating the title.
+	if fresh, ferr := host.Tasks().Get(ctx, t.ID); ferr == nil && fresh != nil {
+		t = fresh
+		curTitle = strings.TrimSpace(fresh.Title)
+		if isDefault && curTitle != defaultTitle {
+			if stripped := stripTitleBrackets(curTitle, comp.BlagoID, linkedIssueID); stripped != "" {
+				shortTitle = stripped
+			}
+		}
+	}
+	if freshLink, _ := p.store.GetIssueLinkByTaskID(ctx, t.ID); freshLink != nil && freshLink.BlagoID != "" {
+		linkedIssueID = freshLink.BlagoID
+		needsIssue = false
 	}
 
 	if needsIssue {
@@ -593,14 +643,61 @@ func truncateRunes(s string, max int) string {
 	return string(r[:max])
 }
 
-func cleanGeneratedTitle(s string) string {
-	s = strings.TrimSpace(s)
-	if idx := strings.IndexAny(s, "\r\n"); idx >= 0 {
-		s = s[:idx]
+func truncateWords(s string, maxRunes int) string {
+	s = strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
 	}
-	s = strings.Trim(s, `"'«»`+"`*#.- ")
-	s = strings.Join(strings.Fields(s), " ")
-	return truncateRunes(s, 44)
+	cut := string(r[:maxRunes])
+	if idx := strings.LastIndex(cut, " "); idx > 0 && len([]rune(cut[:idx])) >= maxRunes/2 {
+		cut = strings.TrimSpace(cut[:idx])
+	}
+	return strings.TrimRight(cut, ",;:-— ")
+}
+
+var generatedTitlePrefixRE = regexp.MustCompile(`(?i)^(заголовок|название|тема|задача|title)\s*:\s*`)
+
+func cleanGeneratedTitle(s string) string {
+	var picked string
+	for _, rawLine := range strings.Split(s, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "```") {
+			continue
+		}
+		picked = line
+		break
+	}
+	if picked == "" {
+		return ""
+	}
+	picked = generatedTitlePrefixRE.ReplaceAllString(picked, "")
+	picked = strings.Trim(picked, `"'«»`+"`*#.-•— ")
+	picked = strings.Join(strings.Fields(picked), " ")
+	return truncateWords(picked, 44)
+}
+
+var conversationalFillerRE = regexp.MustCompile(`(?i)^(слушай|слушайте|привет|здравствуй|здравствуйте|добрый день|доброе утро|добрый вечер|короче говоря|короче|значит|в общем|смотри|смотрите|давай|давайте|пожалуйста|ну|вот|так|ок|окей|ладно|тут|есть еще кое-что|есть ещё кое-что)(?:[\s,:;.!?—-]+|$)`)
+
+func fallbackTitleFromMessage(msg string) string {
+	s := strings.Join(strings.Fields(strings.TrimSpace(msg)), " ")
+	for i := 0; i < 6; i++ {
+		next := strings.TrimSpace(conversationalFillerRE.ReplaceAllString(s, ""))
+		if next == "" || next == s {
+			break
+		}
+		s = next
+	}
+	s = strings.Trim(s, `"'«»`+"`*#.-—,:;!? ")
+	if s == "" {
+		s = strings.TrimSpace(msg)
+	}
+	runes := []rune(s)
+	if len(runes) > 0 {
+		runes[0] = unicode.ToUpper(runes[0])
+		s = string(runes)
+	}
+	return truncateWords(s, 44)
 }
 
 func (p *BlagoPlugin) createSubtaskForIssue(

@@ -292,6 +292,45 @@
   background: rgba(16, 185, 129, 0.12);
   color: #10b981;
 }
+.kpb-chip-warn {
+  border-color: rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.12);
+  color: #f59e0b;
+}
+.kpb-chip-icon {
+  padding: 0.2rem 0.45rem;
+}
+.kpb-sched-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.kpb-sched-day {
+  display: grid;
+  grid-template-columns: 64px 1fr auto 1fr 56px;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.35rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  background: var(--background);
+  font-size: 0.8rem;
+}
+.kpb-sched-day.off {
+  opacity: 0.55;
+}
+.kpb-sched-banner {
+  padding: 0.55rem 0.75rem;
+  border-radius: 0.375rem;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  font-size: 0.78rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
 .kpb-sep {
   width: 1px;
   height: 1.1rem;
@@ -443,6 +482,136 @@
     return `${pad(d.getDate())}.${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
 
+  const WEEKDAYS = [
+    { key: "mon", label: "Пн" },
+    { key: "tue", label: "Вт" },
+    { key: "wed", label: "Ср" },
+    { key: "thu", label: "Чт" },
+    { key: "fri", label: "Пт" },
+    { key: "sat", label: "Сб" },
+    { key: "sun", label: "Вс" },
+  ];
+
+  const COMMON_TIMEZONES = [
+    "Europe/Moscow",
+    "Europe/Kaliningrad",
+    "Europe/Samara",
+    "Asia/Yekaterinburg",
+    "Asia/Omsk",
+    "Asia/Krasnoyarsk",
+    "Asia/Irkutsk",
+    "Asia/Vladivostok",
+    "Europe/Minsk",
+    "Asia/Almaty",
+    "Asia/Tbilisi",
+    "Asia/Dubai",
+    "Europe/Berlin",
+    "UTC",
+  ];
+
+  function detectBrowserTimezone() {
+    try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      return tz || "Europe/Moscow";
+    } catch (_) {
+      return "Europe/Moscow";
+    }
+  }
+
+  function formatClockTime(iso, tz) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    try {
+      return new Intl.DateTimeFormat("ru-RU", {
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+        timeZone: tz || undefined,
+      }).format(d);
+    } catch (_) {
+      const pad = (n) => String(n).padStart(2, "0");
+      return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+  }
+
+  function formatNextStartLabel(iso, tz) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    const clock = formatClockTime(iso, tz);
+    try {
+      const dayFmt = new Intl.DateTimeFormat("en-CA", {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        timeZone: tz || undefined,
+      });
+      const nowDay = dayFmt.format(new Date());
+      const targetDay = dayFmt.format(d);
+      if (nowDay === targetDay) return clock;
+      const wd = new Intl.DateTimeFormat("ru-RU", {
+        weekday: "short",
+        timeZone: tz || undefined,
+      }).format(d);
+      const cap = wd ? wd.charAt(0).toUpperCase() + wd.slice(1).replace(/\.$/, "") : "";
+      return cap ? `${cap} ${clock}` : clock;
+    } catch (_) {
+      return clock;
+    }
+  }
+
+  function calcDayDurationLabel(day) {
+    if (!day || !day.enabled) return "Вых.";
+    const parse = (s) => {
+      const m = String(s || "").match(/^(\d{1,2}):(\d{2})$/);
+      if (!m) return null;
+      return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+    };
+    const st = parse(day.start);
+    const en = parse(day.end);
+    if (st === null || en === null || en <= st) return "Ошибка";
+    const diff = en - st;
+    const hrs = Math.round((diff / 60) * 10) / 10;
+    return `${hrs} ч`;
+  }
+
+  function makeDefaultSchedule(tz) {
+    return {
+      enabled: true,
+      timezone: tz || detectBrowserTimezone(),
+      max_daily_minutes: 480,
+      days: {
+        mon: { enabled: true, start: "09:00", end: "18:00" },
+        tue: { enabled: true, start: "09:00", end: "18:00" },
+        wed: { enabled: true, start: "09:00", end: "18:00" },
+        thu: { enabled: true, start: "09:00", end: "18:00" },
+        fri: { enabled: true, start: "09:00", end: "18:00" },
+        sat: { enabled: false, start: "10:00", end: "16:00" },
+        sun: { enabled: false, start: "10:00", end: "16:00" },
+      },
+    };
+  }
+
+  function cloneSchedule(src) {
+    const base = makeDefaultSchedule(src && src.timezone);
+    const days = {};
+    WEEKDAYS.forEach((w) => {
+      const d = (src && src.days && src.days[w.key]) || base.days[w.key];
+      days[w.key] = {
+        enabled: !!d.enabled,
+        start: d.start || "09:00",
+        end: d.end || "18:00",
+      };
+    });
+    return {
+      enabled: src ? !!src.enabled : base.enabled,
+      timezone: (src && src.timezone) || base.timezone,
+      max_daily_minutes: src && typeof src.max_daily_minutes === "number" ? src.max_daily_minutes : base.max_daily_minutes,
+      days,
+    };
+  }
+
   function computeShiftAllocations(totalMinutes, activities) {
     const acts = (activities || []).map((a) => Object.assign({}, a));
     if (acts.length === 0 || totalMinutes <= 0) return [];
@@ -521,7 +690,7 @@
 
       // Shared Master Timer store so main-top-bar and /blago stay synchronized
       const timerStore = (() => {
-        let state = { me: null, activeTimer: null, tick: 0 };
+        let state = { me: null, activeTimer: null, tick: 0, scheduleModalOpen: false };
         let lastRefreshAt = 0;
         let pollId = null;
         let tickId = null;
@@ -556,6 +725,17 @@
         const setActiveTimer = (t) => {
           lastRefreshAt = Date.now();
           state = Object.assign({}, state, { activeTimer: t });
+          emit();
+        };
+
+        const openScheduleModal = () => {
+          state = Object.assign({}, state, { scheduleModalOpen: true });
+          emit();
+          refreshIfStale(3000);
+        };
+
+        const closeScheduleModal = () => {
+          state = Object.assign({}, state, { scheduleModalOpen: false });
           emit();
         };
 
@@ -597,6 +777,8 @@
           refresh,
           refreshIfStale,
           setActiveTimer,
+          openScheduleModal,
+          closeScheduleModal,
           destroy,
         };
       })();
@@ -642,14 +824,39 @@
         const activeTimer = snap.activeTimer;
         const [busy, setBusy] = useState(false);
 
+        const sched = activeTimer && activeTimer.schedule;
+        const tz = (sched && sched.timezone) || detectBrowserTimezone();
+        const configured = !!(activeTimer && activeTimer.schedule_configured);
+        const isPaused = !!(activeTimer && activeTimer.is_paused);
+        const workedToday = (activeTimer && activeTimer.worked_today_minutes) || 0;
+        const maxDaily = (sched && sched.max_daily_minutes) || 0;
+        const dailyLimitReached = !!(activeTimer && activeTimer.daily_limit_reached);
+        const nextAutoStart = (activeTimer && activeTimer.next_auto_start_at) || "";
+
+        const openSchedule = (e) => {
+          if (e) e.stopPropagation();
+          timerStore.openScheduleModal();
+        };
+
         const startGlobalShift = async (e) => {
           e.stopPropagation();
           if (busy) return;
+          if (!configured) {
+            timerStore.openScheduleModal();
+            return;
+          }
           setBusy(true);
           try {
             const res = await callAction("blago.time.start", { component_id: "__global__" });
             timerStore.setActiveTimer(res);
-            host.toast.success("Таймер смены запущен — время распределится автоматически");
+            const stopClock = res && res.active_shift && res.active_shift.auto_stop_at
+              ? formatClockTime(res.active_shift.auto_stop_at, tz)
+              : "";
+            host.toast.success(
+              stopClock
+                ? `Смена Мастера запущена (автостоп в ${stopClock})`
+                : "Смена Мастера запущена — время распределится автоматически"
+            );
           } catch (err) {
             host.toast.error(err.message || "Не удалось запустить таймер");
           } finally {
@@ -657,30 +864,56 @@
           }
         };
 
-        const stopActive = async (e) => {
+        const resumeShift = async (e) => {
+          e.stopPropagation();
+          if (busy) return;
+          setBusy(true);
+          try {
+            const res = await callAction("blago.time.resume", { start_now: true });
+            timerStore.setActiveTimer(res);
+            host.toast.success("Пауза снята — смена Мастера возобновлена");
+          } catch (err) {
+            host.toast.error(err.message || "Не удалось снять паузу");
+          } finally {
+            setBusy(false);
+          }
+        };
+
+        const pauseOrStopActive = async (e) => {
           e.stopPropagation();
           if (busy) return;
           setBusy(true);
           if (activeTimer && activeTimer.active_shift) {
             try {
-              const res = await callAction("blago.time.stop", {
-                component_id: "__global__",
+              const res = await callAction("blago.time.pause", {
+                mode: "today",
                 note: "",
               });
-              const allocs = (res && res.allocations) || [];
+              const stopRes = res && res.stop_result;
+              const allocs = (stopRes && stopRes.allocations) || [];
+              const pauseClock = res && res.timer && res.timer.schedule && res.timer.schedule.paused_until
+                ? formatClockTime(res.timer.schedule.paused_until, tz)
+                : "";
+              const pauseSuffix = pauseClock ? ` · пауза до ${pauseClock}` : "";
               if (allocs.length === 0) {
-                host.toast.info(`Смена остановлена (${res.total_minutes || 0} мин): активности по компонентам не было, время не списано`);
+                host.toast.info(
+                  `Смена на паузе (${(stopRes && stopRes.total_minutes) || 0} мин): активности по компонентам не было${pauseSuffix}`
+                );
               } else {
                 const summary = allocs
                   .filter((a) => (a.minutes || 0) > 0)
                   .map((a) => `#${a.component_blago_id}${a.component_title ? ` ${a.component_title}` : ""} (${a.minutes}м / ${formatHours(a.minutes)})`)
                   .join(", ");
-                host.toast.success(`Смена ${res.total_minutes} мин распределена: ${summary}`);
+                host.toast.success(`Смена ${stopRes.total_minutes} мин распределена: ${summary}${pauseSuffix}`);
               }
-              await timerStore.refresh();
-              if (onStopped) onStopped(res);
+              if (res && res.timer) {
+                timerStore.setActiveTimer(res.timer);
+              } else {
+                await timerStore.refresh();
+              }
+              if (onStopped) onStopped(stopRes);
             } catch (err) {
-              host.toast.error(err.message || "Не удалось остановить смену");
+              host.toast.error(err.message || "Не удалось поставить смену на паузу");
             } finally {
               setBusy(false);
             }
@@ -705,6 +938,18 @@
           }
         };
 
+        const schedBtn = h(
+          "button",
+          {
+            type: "button",
+            className: "kpb-chip kpb-chip-icon",
+            disabled: busy,
+            title: "Настроить рабочий график Мастера",
+            onClick: openSchedule,
+          },
+          "📅"
+        );
+
         const shift = activeTimer && activeTimer.active_shift;
         const activeLog = activeTimer && activeTimer.active_log;
 
@@ -713,11 +958,17 @@
           const shiftActs = (activeTimer && activeTimer.activities) || [];
           const allocs = computeShiftAllocations(totalMins, shiftActs);
           const totalEvents = shiftActs.reduce((acc, a) => acc + (a.events_count || 0), 0);
+          const stopClock = shift.auto_stop_at ? formatClockTime(shift.auto_stop_at, tz) : "";
+          const todayWithActive = workedToday + totalMins;
 
           const fallbackTitle = allocs.length > 0
-            ? `Распределение (${totalMins} мин): ` +
+            ? `Распределение (${totalMins} мин${stopClock ? `, автостоп в ${stopClock}` : ""}): ` +
               allocs.map((a) => `#${a.component_blago_id} ${a.component_title || ""} — ${a.minutes} мин (${formatHours(a.minutes)})`).join("; ")
-            : `Таймер смены (${totalMins} мин). Активности по компонентам пока нет.`;
+            : `Смена Мастера (${totalMins} мин${stopClock ? `, автостоп в ${stopClock}` : ""}). Нажмите для паузы.`;
+
+          const chipLabel = stopClock
+            ? `⏸ ${totalMins}м · до ${stopClock}`
+            : `⏸ ${totalMins}м${shiftActs.length > 0 ? ` (${shiftActs.length} комп.)` : ""}`;
 
           const btn = h(
             "button",
@@ -727,9 +978,9 @@
               disabled: busy,
               title: UI.Tooltip ? undefined : fallbackTitle,
               onMouseEnter: () => timerStore.refreshIfStale(3000),
-              onClick: stopActive,
+              onClick: pauseOrStopActive,
             },
-            `■ Стоп · ${totalMins}м${shiftActs.length > 0 ? ` (${shiftActs.length} комп.)` : ""}`
+            chipLabel
           );
 
           const tipContent = h(
@@ -738,8 +989,16 @@
             h(
               "div",
               { className: "kpb-timer-tip-head" },
-              h("span", null, allocs.length > 0 ? "Распределение смены" : "Таймер смены"),
+              h("span", null, shift.source === "auto" ? "Смена Мастера (авто)" : "Смена Мастера"),
               h("span", { style: { color: "#10b981", fontVariantNumeric: "tabular-nums" } }, `${totalMins} мин (${formatHours(totalMins)})`)
+            ),
+            h(
+              "div",
+              { style: { color: "var(--muted-foreground)", fontSize: "0.72rem" } },
+              [
+                stopClock ? `Автостоп в ${stopClock}` : null,
+                maxDaily > 0 ? `Сегодня: ${todayWithActive} / ${maxDaily} мин` : `Сегодня: ${todayWithActive} мин`,
+              ].filter(Boolean).join(" · ")
             ),
             allocs.length === 0
               ? h("div", { style: { color: "var(--muted-foreground)" } }, "Активности по компонентам пока нет — при остановке время не будет списано.")
@@ -768,12 +1027,17 @@
               "div",
               { className: "kpb-timer-tip-foot" },
               allocs.length > 0
-                ? `По событиям: ${totalEvents} · Нажмите, чтобы остановить и записать`
-                : "Нажмите, чтобы остановить смену"
+                ? `По событиям: ${totalEvents} · Нажмите, чтобы поставить на паузу и зафиксировать`
+                : "Нажмите, чтобы поставить смену на паузу"
             )
           );
 
-          return renderTooltip(btn, tipContent);
+          return h(
+            "div",
+            { className: "kpb-row", style: { gap: "0.25rem", flexWrap: "nowrap" } },
+            renderTooltip(btn, tipContent),
+            schedBtn
+          );
         }
 
         if (activeLog) {
@@ -786,7 +1050,7 @@
               className: "kpb-chip kpb-chip-timer",
               title: UI.Tooltip ? undefined : `Таймер на ${compLabel}: ${mins} мин. Нажмите, чтобы остановить.`,
               onMouseEnter: () => timerStore.refreshIfStale(3000),
-              onClick: stopActive,
+              onClick: pauseOrStopActive,
             },
             `■ Стоп · #${activeLog.component_blago_id} · ${mins}м`
           );
@@ -806,13 +1070,123 @@
         }
 
         if (me && me.linked) {
+          if (!configured) {
+            const btn = h(
+              "button",
+              {
+                type: "button",
+                className: "kpb-chip kpb-chip-warn",
+                disabled: busy,
+                title: UI.Tooltip ? undefined : "Настройте рабочий график Мастера для автоучёта времени",
+                onClick: openSchedule,
+              },
+              "📅 Настроить график"
+            );
+            const tipContent = h(
+              "div",
+              { className: "kpb-timer-tip" },
+              h("div", { style: { fontWeight: 600 } }, "Рабочий график не настроен"),
+              h("div", { style: { color: "var(--muted-foreground)" } }, "Укажите рабочие дни, часы и дневной лимит — смена Мастера будет запускаться и останавливаться автоматически.")
+            );
+            return renderTooltip(btn, tipContent);
+          }
+
+          if (isPaused) {
+            const pauseUntilClock = sched && sched.paused_until ? formatClockTime(sched.paused_until, tz) : "";
+            const nextLabel = formatNextStartLabel(nextAutoStart, tz);
+            const btn = h(
+              "button",
+              {
+                type: "button",
+                className: "kpb-chip kpb-chip-warn",
+                disabled: busy,
+                title: UI.Tooltip ? undefined : `Смена на паузе${pauseUntilClock ? ` до ${pauseUntilClock}` : ""}. Нажмите, чтобы продолжить.`,
+                onClick: resumeShift,
+              },
+              "▶ Пауза · продолжить"
+            );
+            const tipContent = h(
+              "div",
+              { className: "kpb-timer-tip" },
+              h("div", { style: { fontWeight: 600 } }, pauseUntilClock ? `Смена на паузе (до ${pauseUntilClock})` : "Смена на паузе"),
+              h(
+                "div",
+                { style: { color: "var(--muted-foreground)" } },
+                [
+                  maxDaily > 0 ? `Сегодня учтено: ${workedToday} / ${maxDaily} мин` : `Сегодня учтено: ${workedToday} мин`,
+                  nextLabel ? `Следующий автозапуск: ${nextLabel}` : null,
+                ].filter(Boolean).join(" · ")
+              ),
+              h("div", { className: "kpb-timer-tip-foot" }, "Нажмите, чтобы возобновить смену сейчас")
+            );
+            return h(
+              "div",
+              { className: "kpb-row", style: { gap: "0.25rem", flexWrap: "nowrap" } },
+              renderTooltip(btn, tipContent),
+              schedBtn
+            );
+          }
+
+          if (sched && sched.enabled) {
+            const nextLabel = formatNextStartLabel(nextAutoStart, tz);
+            const mainLabel = dailyLimitReached
+              ? `✓ Лимит · ${formatHours(workedToday)}`
+              : nextLabel
+                ? `🕒 Авто · ${nextLabel}`
+                : "🕒 Авто-график";
+            const btn = h(
+              "button",
+              {
+                type: "button",
+                className: "kpb-chip",
+                disabled: busy,
+                title: UI.Tooltip ? undefined : `Авторежим по графику. ${nextLabel ? `Старт: ${nextLabel}` : ""}`,
+                onClick: openSchedule,
+              },
+              mainLabel
+            );
+            const tipContent = h(
+              "div",
+              { className: "kpb-timer-tip" },
+              h("div", { style: { fontWeight: 600 } }, dailyLimitReached ? "Дневной лимит выполнен" : "Авторежим по графику"),
+              h(
+                "div",
+                { style: { color: "var(--muted-foreground)" } },
+                [
+                  maxDaily > 0 ? `Сегодня: ${workedToday} / ${maxDaily} мин` : `Сегодня: ${workedToday} мин`,
+                  nextLabel ? `Следующий запуск: ${nextLabel}` : null,
+                ].filter(Boolean).join(" · ")
+              ),
+              h("div", { className: "kpb-timer-tip-foot" }, "Нажмите, чтобы изменить рабочий график")
+            );
+            const manualBtn = !dailyLimitReached
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "kpb-chip kpb-chip-icon",
+                    disabled: busy,
+                    title: "Запустить смену вручную сейчас (с автостопом по лимиту)",
+                    onClick: startGlobalShift,
+                  },
+                  "▶"
+                )
+              : null;
+            return h(
+              "div",
+              { className: "kpb-row", style: { gap: "0.25rem", flexWrap: "nowrap" } },
+              renderTooltip(btn, tipContent),
+              manualBtn
+            );
+          }
+
           const btn = h(
             "button",
             {
               type: "button",
               className: "kpb-chip",
               disabled: busy,
-              title: UI.Tooltip ? undefined : "Запустить единый таймер Мастера (время распределится пропорционально активности)",
+              title: UI.Tooltip ? undefined : "Запустить смену Мастера (с автостопом по графику/лимиту)",
               onClick: startGlobalShift,
             },
             "▶ Старт"
@@ -820,13 +1194,304 @@
           const tipContent = h(
             "div",
             { className: "kpb-timer-tip" },
-            h("div", { style: { fontWeight: 600 } }, "Единый таймер Мастера"),
-            h("div", { style: { color: "var(--muted-foreground)" } }, "Время смены распределится между затронутыми компонентами пропорционально активности.")
+            h("div", { style: { fontWeight: 600 } }, "Таймер Мастера (ручной режим)"),
+            h(
+              "div",
+              { style: { color: "var(--muted-foreground)" } },
+              maxDaily > 0
+                ? `Автозапуск выключен. Автостоп сработает по лимиту (${workedToday} / ${maxDaily} мин).`
+                : "Автозапуск выключен. Время распределится по компонентам пропорционально активности."
+            )
           );
-          return renderTooltip(btn, tipContent);
+          return h(
+            "div",
+            { className: "kpb-row", style: { gap: "0.25rem", flexWrap: "nowrap" } },
+            renderTooltip(btn, tipContent),
+            schedBtn
+          );
         }
 
         return null;
+      }
+
+      function MasterScheduleModal() {
+        const snap = useMasterTimerState();
+        const isOpen = !!snap.scheduleModalOpen;
+        const activeTimer = snap.activeTimer;
+        const [draft, setDraft] = useState(() => makeDefaultSchedule(detectBrowserTimezone()));
+        const [maxHoursInput, setMaxHoursInput] = useState("8");
+        const [saving, setSaving] = useState(false);
+        const [errMsg, setErrMsg] = useState("");
+
+        useEffect(() => {
+          if (!isOpen) return;
+          setErrMsg("");
+          const src = activeTimer && activeTimer.schedule;
+          const next = cloneSchedule(src);
+          setDraft(next);
+          setMaxHoursInput(next.max_daily_minutes > 0 ? String(Math.round((next.max_daily_minutes / 60) * 100) / 100) : "0");
+        }, [isOpen]);
+
+        if (!isOpen) return null;
+
+        const tzOptions = COMMON_TIMEZONES.slice();
+        const browserTz = detectBrowserTimezone();
+        if (browserTz && !tzOptions.includes(browserTz)) tzOptions.unshift(browserTz);
+        if (draft.timezone && !tzOptions.includes(draft.timezone)) tzOptions.unshift(draft.timezone);
+
+        const updateDay = (key, patch) => {
+          setDraft((prev) => {
+            const nextDays = Object.assign({}, prev.days);
+            nextDays[key] = Object.assign({}, nextDays[key], patch);
+            return Object.assign({}, prev, { days: nextDays });
+          });
+        };
+
+        const applyPreset = (workDays, start, end, limitHours) => {
+          setDraft((prev) => {
+            const nextDays = {};
+            WEEKDAYS.forEach((w) => {
+              nextDays[w.key] = {
+                enabled: workDays.includes(w.key),
+                start,
+                end,
+              };
+            });
+            return Object.assign({}, prev, { enabled: true, days: nextDays });
+          });
+          setMaxHoursInput(String(limitHours));
+        };
+
+        const handleSave = async (e) => {
+          e.preventDefault();
+          if (saving) return;
+          const parsedHrs = parseFloat(String(maxHoursInput || "0").replace(",", "."));
+          if (Number.isNaN(parsedHrs) || parsedHrs < 0 || parsedHrs > 24) {
+            setErrMsg("Укажите дневной лимит от 0 до 24 часов");
+            return;
+          }
+          const maxDailyMins = Math.round(parsedHrs * 60);
+          setSaving(true);
+          setErrMsg("");
+          try {
+            const res = await callAction("blago.time.schedule.set", {
+              enabled: !!draft.enabled,
+              timezone: draft.timezone,
+              max_daily_minutes: maxDailyMins,
+              days: draft.days,
+            });
+            if (res && res.timer) {
+              timerStore.setActiveTimer(res.timer);
+            } else {
+              await timerStore.refresh();
+            }
+            host.toast.success("Рабочий график Мастера сохранён");
+            timerStore.closeScheduleModal();
+          } catch (err) {
+            setErrMsg(err.message || "Не удалось сохранить график");
+          } finally {
+            setSaving(false);
+          }
+        };
+
+        const handleQuickPause = async () => {
+          if (saving) return;
+          setSaving(true);
+          setErrMsg("");
+          try {
+            const res = await callAction("blago.time.pause", { mode: "today" });
+            if (res && res.timer) timerStore.setActiveTimer(res.timer);
+            else await timerStore.refresh();
+            host.toast.info("Смена поставлена на паузу до конца рабочего дня");
+            timerStore.closeScheduleModal();
+          } catch (err) {
+            setErrMsg(err.message || "Не удалось поставить на паузу");
+          } finally {
+            setSaving(false);
+          }
+        };
+
+        const handleQuickResume = async () => {
+          if (saving) return;
+          setSaving(true);
+          setErrMsg("");
+          try {
+            const res = await callAction("blago.time.resume", { start_now: true });
+            timerStore.setActiveTimer(res);
+            host.toast.success("Пауза снята");
+            timerStore.closeScheduleModal();
+          } catch (err) {
+            setErrMsg(err.message || "Не удалось снять паузу");
+          } finally {
+            setSaving(false);
+          }
+        };
+
+        const shift = activeTimer && activeTimer.active_shift;
+        const isPaused = !!(activeTimer && activeTimer.is_paused);
+        const workedToday = (activeTimer && activeTimer.worked_today_minutes) || 0;
+        const activeElapsed = shift ? elapsedMinutes(shift.started_at) : 0;
+        const totalToday = workedToday + activeElapsed;
+        const tz = (activeTimer && activeTimer.schedule && activeTimer.schedule.timezone) || draft.timezone;
+        const stopClock = shift && shift.auto_stop_at ? formatClockTime(shift.auto_stop_at, tz) : "";
+        const pauseClock = activeTimer && activeTimer.schedule && activeTimer.schedule.paused_until
+          ? formatClockTime(activeTimer.schedule.paused_until, tz)
+          : "";
+
+        let statusText = "График ещё не настроен";
+        if (shift) {
+          statusText = stopClock ? `Смена идёт · автостоп в ${stopClock}` : "Смена идёт";
+        } else if (isPaused) {
+          statusText = pauseClock ? `На паузе до ${pauseClock}` : "Смена на паузе";
+        } else if (activeTimer && activeTimer.schedule_configured) {
+          const nextLabel = formatNextStartLabel(activeTimer.next_auto_start_at, tz);
+          statusText = activeTimer.schedule && activeTimer.schedule.enabled
+            ? (nextLabel ? `Авторежим активен · старт ${nextLabel}` : "Авторежим активен")
+            : "График настроен (автозапуск выключен)";
+        }
+
+        return h(
+          "div",
+          { className: "kpb-modal-backdrop", onClick: () => timerStore.closeScheduleModal() },
+          h(
+            "form",
+            {
+              className: "kpb-modal",
+              style: { maxWidth: "560px" },
+              onClick: (e) => e.stopPropagation(),
+              onSubmit: handleSave,
+            },
+            h(
+              "div",
+              { className: "kpb-row", style: { justifyContent: "space-between" } },
+              h("h3", { style: { margin: 0, fontSize: "1rem" } }, "Рабочий график Мастера"),
+              h("button", { type: "button", className: "kpb-btn kpb-btn-sm", onClick: () => timerStore.closeScheduleModal() }, "✕")
+            ),
+            h(
+              "div",
+              { className: "kpb-sched-banner" },
+              h("span", { style: { fontWeight: 500 } }, statusText),
+              h("span", { style: { color: "var(--muted-foreground)" } }, `Сегодня: ${totalToday} мин (${formatHours(totalToday)})`)
+            ),
+            h(
+              "label",
+              { className: "kpb-row", style: { cursor: "pointer" } },
+              h("input", {
+                type: "checkbox",
+                checked: !!draft.enabled,
+                onChange: (e) => setDraft((prev) => Object.assign({}, prev, { enabled: e.target.checked })),
+              }),
+              h("span", { style: { fontWeight: 500 } }, "Автоматически включать и выключать смену по расписанию")
+            ),
+            h(
+              "div",
+              { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.65rem" } },
+              h(
+                "label",
+                { style: { display: "flex", flexDirection: "column", gap: "0.25rem" } },
+                h("span", { style: { fontSize: "0.75rem", color: "var(--muted-foreground)" } }, "Лимит часов в день (0 = по окну)"),
+                h("input", {
+                  className: "kpb-input",
+                  type: "number",
+                  min: 0,
+                  max: 24,
+                  step: 0.5,
+                  value: maxHoursInput,
+                  onChange: (e) => setMaxHoursInput(e.target.value),
+                })
+              ),
+              h(
+                "label",
+                { style: { display: "flex", flexDirection: "column", gap: "0.25rem" } },
+                h("span", { style: { fontSize: "0.75rem", color: "var(--muted-foreground)" } }, "Часовой пояс"),
+                h(
+                  "select",
+                  {
+                    className: "kpb-select",
+                    value: draft.timezone,
+                    onChange: (e) => setDraft((prev) => Object.assign({}, prev, { timezone: e.target.value })),
+                  },
+                  tzOptions.map((item) => h("option", { key: item, value: item }, item))
+                )
+              )
+            ),
+            h(
+              "div",
+              { className: "kpb-row", style: { justifyContent: "space-between" } },
+              h("span", { style: { fontSize: "0.75rem", color: "var(--muted-foreground)" } }, "Календарь по дням недели"),
+              h(
+                "div",
+                { className: "kpb-row", style: { gap: "0.3rem" } },
+                h("button", { type: "button", className: "kpb-btn kpb-btn-sm", onClick: () => applyPreset(["mon", "tue", "wed", "thu", "fri"], "09:00", "18:00", 8) }, "Пн–Пт 9–18"),
+                h("button", { type: "button", className: "kpb-btn kpb-btn-sm", onClick: () => applyPreset(["mon", "tue", "wed", "thu", "fri"], "10:00", "19:00", 8) }, "Пн–Пт 10–19"),
+                h("button", { type: "button", className: "kpb-btn kpb-btn-sm", onClick: () => applyPreset(["mon", "tue", "wed", "thu", "fri", "sat", "sun"], "09:00", "18:00", 8) }, "Все дни")
+              )
+            ),
+            h(
+              "div",
+              { className: "kpb-sched-list" },
+              WEEKDAYS.map((w) => {
+                const day = (draft.days && draft.days[w.key]) || { enabled: false, start: "09:00", end: "18:00" };
+                return h(
+                  "div",
+                  { key: w.key, className: "kpb-sched-day" + (day.enabled ? "" : " off") },
+                  h(
+                    "label",
+                    { className: "kpb-row", style: { cursor: "pointer", gap: "0.35rem", flexWrap: "nowrap" } },
+                    h("input", {
+                      type: "checkbox",
+                      checked: !!day.enabled,
+                      onChange: (e) => updateDay(w.key, { enabled: e.target.checked }),
+                    }),
+                    h("strong", null, w.label)
+                  ),
+                  h("input", {
+                    className: "kpb-input",
+                    type: "time",
+                    disabled: !day.enabled,
+                    value: day.start || "09:00",
+                    onChange: (e) => updateDay(w.key, { start: e.target.value }),
+                  }),
+                  h("span", { style: { color: "var(--muted-foreground)", textAlign: "center" } }, "—"),
+                  h("input", {
+                    className: "kpb-input",
+                    type: "time",
+                    disabled: !day.enabled,
+                    value: day.end || "18:00",
+                    onChange: (e) => updateDay(w.key, { end: e.target.value }),
+                  }),
+                  h("span", { style: { textAlign: "right", fontSize: "0.72rem", color: "var(--muted-foreground)", fontVariantNumeric: "tabular-nums" } }, calcDayDurationLabel(day))
+                );
+              })
+            ),
+            h(
+              "div",
+              { style: { fontSize: "0.72rem", color: "var(--muted-foreground)", lineHeight: 1.4 } },
+              "Если день не рабочий или вы отошли от графика — нажмите «Пауза». Смена зафиксирует отработанные минуты и снова запустится сама в следующее рабочее окно."
+            ),
+            errMsg ? h("div", { style: { color: "#ef4444", fontSize: "0.8rem" } }, errMsg) : null,
+            h(
+              "div",
+              { className: "kpb-row", style: { justifyContent: "space-between", marginTop: "0.2rem" } },
+              h(
+                "div",
+                { className: "kpb-row" },
+                activeTimer && activeTimer.schedule_configured && (shift || (activeTimer.in_work_window && !isPaused))
+                  ? h("button", { type: "button", className: "kpb-btn", disabled: saving, onClick: handleQuickPause }, "⏸ Пауза на сегодня")
+                  : null,
+                activeTimer && activeTimer.schedule_configured && isPaused
+                  ? h("button", { type: "button", className: "kpb-btn", disabled: saving, onClick: handleQuickResume }, "▶ Снять паузу")
+                  : null
+              ),
+              h(
+                "div",
+                { className: "kpb-row" },
+                h("button", { type: "button", className: "kpb-btn", onClick: () => timerStore.closeScheduleModal() }, "Отмена"),
+                h("button", { type: "submit", className: "kpb-btn kpb-btn-primary", disabled: saving }, saving ? "Сохранение..." : "Сохранить график")
+              )
+            )
+          )
+        );
       }
 
       function TopBarWidget() {
@@ -834,23 +1499,28 @@
         const me = snap.me;
 
         return h(
-          "div",
-          { className: "kpb-row", style: { gap: "0.35rem" } },
-          h(MasterTimerControl),
+          React.Fragment,
+          null,
           h(
-            "button",
-            {
-              type: "button",
-              className: "kpb-chip",
-              onClick: () => host.navigate("/blago"),
-              title: "Открыть Благорост",
-            },
-            me && me.linked
-              ? me.sync_in_progress
-                ? `⟳ @${me.account.blago_username}`
-                : `Благорост · @${me.account.blago_username}`
-              : "Войти в Благорост"
-          )
+            "div",
+            { className: "kpb-row", style: { gap: "0.35rem" } },
+            h(MasterTimerControl),
+            h(
+              "button",
+              {
+                type: "button",
+                className: "kpb-chip",
+                onClick: () => host.navigate("/blago"),
+                title: "Открыть Благорост",
+              },
+              me && me.linked
+                ? me.sync_in_progress
+                  ? `⟳ @${me.account.blago_username}`
+                  : `Благорост · @${me.account.blago_username}`
+                : "Войти в Благорост"
+            )
+          ),
+          h(MasterScheduleModal)
         );
       }
 
