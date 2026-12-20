@@ -353,3 +353,97 @@ func TestHandleAction_TimeScheduleFallbackViaManualOp(t *testing.T) {
 		t.Fatalf("blago.time.resume failed: resp=%+v err=%v", resp, err)
 	}
 }
+
+func TestPauseGlobalShift_CapsOvertimeAtAutoStopAt(t *testing.T) {
+	// Monday 2026-12-21 09:00 MSK; window 09:00-18:00, daily limit 8h (auto_stop_at = 17:00)
+	p, now := setupScheduleTestPlugin(t, moscowTime(2026, 12, 21, 9, 0))
+	ctx := context.Background()
+
+	sched := DefaultMasterSchedule("default-user", "Europe/Moscow")
+	sched.MaxDailyMinutes = 480
+	if _, _, err := p.SaveMasterSchedule(ctx, "default-user", sched, false); err != nil {
+		t.Fatal(err)
+	}
+	p.RecordGlobalShiftActivity(ctx, "79")
+
+	// Simulate server waking up Tuesday 08:30 MSK and user clicking Pause before the 30s ticker ran
+	*now = moscowTime(2026, 12, 22, 8, 30)
+	pauseRes, err := p.PauseGlobalShift(ctx, "default-user", "today", "")
+	if err != nil {
+		t.Fatalf("PauseGlobalShift failed: %v", err)
+	}
+	if pauseRes.StopResult == nil || pauseRes.StopResult.TotalMinutes != 480 {
+		t.Fatalf("expected overtime capped at 480m, got %+v", pauseRes.StopResult)
+	}
+	wantStop := moscowTime(2026, 12, 21, 17, 0).Format(time.RFC3339)
+	if pauseRes.StopResult.Shift.StoppedAt != wantStop {
+		t.Fatalf("Shift.StoppedAt = %q, want %q", pauseRes.StopResult.Shift.StoppedAt, wantStop)
+	}
+	// Stopping yesterday's stale shift before Tuesday's window must NOT pause Tuesday
+	if pauseRes.Timer.IsPaused {
+		t.Fatalf("expected Tuesday not to be paused after closing stale Monday shift, got %+v", pauseRes.Timer)
+	}
+	// Tuesday 09:00 MSK -> auto-starts normally
+	*now = moscowTime(2026, 12, 22, 9, 0)
+	p.ReconcileAllSchedules(ctx)
+	if sh, _ := p.store.GetActiveShift(ctx, "default-user"); sh == nil {
+		t.Fatal("expected Tuesday shift to auto-start at 09:00 MSK")
+	}
+}
+
+func TestPauseGlobalShift_ManualModeDoesNotStickPaused(t *testing.T) {
+	// Monday 2026-12-21 10:00 MSK
+	p, now := setupScheduleTestPlugin(t, moscowTime(2026, 12, 21, 10, 0))
+	ctx := context.Background()
+
+	sched := DefaultMasterSchedule("default-user", "Europe/Moscow")
+	sched.Enabled = false
+	sched.MaxDailyMinutes = 480
+	if _, _, err := p.SaveMasterSchedule(ctx, "default-user", sched, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.StartGlobalShift(ctx, "default-user"); err != nil {
+		t.Fatalf("StartGlobalShift failed: %v", err)
+	}
+
+	*now = moscowTime(2026, 12, 21, 11, 0)
+	pauseRes, err := p.PauseGlobalShift(ctx, "default-user", "today", "")
+	if err != nil {
+		t.Fatalf("PauseGlobalShift in manual mode failed: %v", err)
+	}
+	if pauseRes.Timer.IsPaused {
+		t.Fatalf("manual mode must not become paused after stopping shift, got %+v", pauseRes.Timer)
+	}
+	if pauseRes.Timer.Schedule != nil && pauseRes.Timer.Schedule.PausedUntil != "" {
+		t.Fatalf("expected empty PausedUntil in manual mode, got %q", pauseRes.Timer.Schedule.PausedUntil)
+	}
+}
+
+func TestDailyLimitAutoStop_RecordsLimitNoteAndExactLogStoppedAt(t *testing.T) {
+	// Monday 2026-12-21 09:00 MSK; window 09:00-18:00, limit 8h -> auto-stop at 17:00
+	p, now := setupScheduleTestPlugin(t, moscowTime(2026, 12, 21, 9, 0))
+	ctx := context.Background()
+
+	sched := DefaultMasterSchedule("default-user", "Europe/Moscow")
+	sched.MaxDailyMinutes = 480
+	if _, _, err := p.SaveMasterSchedule(ctx, "default-user", sched, false); err != nil {
+		t.Fatal(err)
+	}
+	p.RecordGlobalShiftActivity(ctx, "79")
+
+	// Server offline until Tuesday 08:30 MSK
+	*now = moscowTime(2026, 12, 22, 8, 30)
+	p.ReconcileAllSchedules(ctx)
+
+	logs, err := p.store.ListMasterTimeLogs(ctx, "79")
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("expected 1 MasterTimeLog, got %+v (err=%v)", logs, err)
+	}
+	if logs[0].Note != "Автостоп по дневному лимиту" {
+		t.Fatalf("MasterTimeLog.Note = %q, want %q", logs[0].Note, "Автостоп по дневному лимиту")
+	}
+	wantStop := moscowTime(2026, 12, 21, 17, 0).Format(time.RFC3339)
+	if logs[0].StoppedAt != wantStop {
+		t.Fatalf("MasterTimeLog.StoppedAt = %q, want %q", logs[0].StoppedAt, wantStop)
+	}
+}

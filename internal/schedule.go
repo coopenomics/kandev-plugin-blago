@@ -321,7 +321,7 @@ func nextAutoStartTime(sched *MasterSchedule, nowUTC time.Time, workedToday int)
 }
 
 func isSchedulePaused(sched *MasterSchedule, nowUTC time.Time) bool {
-	if sched == nil || sched.PausedUntil == "" {
+	if sched == nil || !sched.Enabled || sched.PausedUntil == "" {
 		return false
 	}
 	pu, err := time.Parse(time.RFC3339, sched.PausedUntil)
@@ -423,7 +423,7 @@ func (p *BlagoPlugin) reconcileUserScheduleLocked(ctx context.Context, userID st
 					remaining = 0
 				}
 				dynLimit := startedAt.Add(time.Duration(remaining) * time.Minute)
-				if stopAt.IsZero() || dynLimit.Before(stopAt) {
+				if stopAt.IsZero() || !dynLimit.After(stopAt) {
 					stopAt = dynLimit
 					stopReason = "limit"
 				}
@@ -514,7 +514,7 @@ func (p *BlagoPlugin) SaveMasterSchedule(ctx context.Context, userID string, in 
 	if !clearPause && existing != nil && in.PausedUntil == "" {
 		in.PausedUntil = existing.PausedUntil
 	}
-	if clearPause {
+	if clearPause || !in.Enabled {
 		in.PausedUntil = ""
 	}
 	norm, err := ValidateAndNormalizeSchedule(in)
@@ -539,7 +539,7 @@ func (p *BlagoPlugin) SaveMasterSchedule(ctx context.Context, userID string, in 
 		workedBefore := p.workedTodayMinutesLocked(ctx, userID, loc, startedAt)
 		if newStop, _, cerr := computeShiftAutoStop(saved, startedAt, workedBefore); cerr == nil {
 			_ = p.store.UpdateShiftAutoStop(ctx, sh.ID, newStop.UTC().Format(time.RFC3339))
-		} else if saved.MaxDailyMinutes > 0 && workedBefore >= saved.MaxDailyMinutes {
+		} else {
 			_ = p.store.UpdateShiftAutoStop(ctx, sh.ID, startedAt.UTC().Format(time.RFC3339))
 		}
 	}
@@ -581,12 +581,24 @@ func (p *BlagoPlugin) PauseGlobalShift(ctx context.Context, userID, mode, note s
 		p.shiftMu.Unlock()
 		return nil, err
 	}
+	wasExpired := false
 	if sh != nil {
+		stopAt := now
+		if sh.AutoStopAt != "" {
+			if parsed, perr := time.Parse(time.RFC3339, sh.AutoStopAt); perr == nil && parsed.Before(stopAt) {
+				stopAt = parsed.UTC()
+				wasExpired = true
+			}
+		}
 		stopNote := strings.TrimSpace(note)
 		if stopNote == "" {
-			stopNote = "Пауза смены Мастера"
+			if wasExpired {
+				stopNote = "Автостоп по рабочему графику"
+			} else {
+				stopNote = "Пауза смены Мастера"
+			}
 		}
-		stopRes, err = p.finishShiftLocked(ctx, sh, now, stopNote)
+		stopRes, err = p.finishShiftLocked(ctx, sh, stopAt, stopNote)
 		if err != nil {
 			p.shiftMu.Unlock()
 			return nil, err
@@ -602,8 +614,15 @@ func (p *BlagoPlugin) PauseGlobalShift(ctx context.Context, userID, mode, note s
 		if strings.EqualFold(strings.TrimSpace(mode), "indefinite") {
 			sched.Enabled = false
 			sched.PausedUntil = ""
+		} else if sched.Enabled {
+			// If the user clicked pause on a stale shift from an earlier day outside today's window,
+			// do not accidentally suppress today's upcoming auto-start.
+			inWinNow, _, _, _ := evalScheduleWindow(sched, now)
+			if !wasExpired || inWinNow {
+				sched.PausedUntil = computePauseUntil(sched, now).Format(time.RFC3339)
+			}
 		} else {
-			sched.PausedUntil = computePauseUntil(sched, now).Format(time.RFC3339)
+			sched.PausedUntil = ""
 		}
 		sched.UpdatedAt = now.Format(time.RFC3339)
 		_, err = p.store.UpsertMasterSchedule(ctx, *sched)
