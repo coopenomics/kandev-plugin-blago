@@ -831,3 +831,38 @@ func TestGenerateTitleViaUtilityAgent_RetriesTransientFailure(t *testing.T) {
 		t.Fatalf("unexpected title: %q", got)
 	}
 }
+
+func TestSelectPrimaryAndExtraRepos(t *testing.T) {
+	catalog := []pluginsdk.Repository{
+		{ID: "r1", Name: "mono-ai-5", RemoteURL: "https://git.example/mono.git"},
+		{ID: "r2", Name: "app-marketplace", RemoteURL: "https://git.example/app-marketplace.git"},
+		{ID: "r3", Name: "playbooks"},
+	}
+
+	primaryList, primary, extras := selectPrimaryAndExtraRepos([]string{"r1", "r2", "r1", " ", "r3"}, catalog)
+	if len(primaryList) != 1 || primaryList[0].RepositoryID != "r1" {
+		t.Fatalf("expected exactly 1 primary repo r1, got %+v", primaryList)
+	}
+	if primary.ID != "r1" || primary.Name != "mono-ai-5" {
+		t.Fatalf("unexpected primary ref: %+v", primary)
+	}
+	if len(extras) != 2 || extras[0].Name != "app-marketplace" || extras[1].Name != "playbooks" {
+		t.Fatalf("unexpected extras: %+v", extras)
+	}
+
+	section := formatExtraReposSection(primary.Name, extras)
+	if !strings.Contains(section, "`mono-ai-5`") || !strings.Contains(section, "`app-marketplace` (https://git.example/app-marketplace.git)") {
+		t.Fatalf("unexpected extra repos section:\n%s", section)
+	}
+
+	// Ensure extractCleanUserMessage still strips the full brief when extra repos section is present
+	comp := &Component{BlagoID: "68", Title: "Маркетплейс", Description: "Описание компонента."}
+	desc := buildComponentTaskDescription(comp, "Кооператив", section)
+	rawMsg := desc + "\n\nНужно починить оплату паевого взноса"
+	if got := extractCleanUserMessage(rawMsg, desc); got != "Нужно починить оплату паевого взноса" {
+		t.Fatalf("extractCleanUserMessage with desc = %q", got)
+	}
+	if got := extractCleanUserMessage(rawMsg, ""); got != "Нужно починить оплату паевого взноса" {
+		t.Fatalf("extractCleanUserMessage resilient fallback = %q", got)
+	}
+}

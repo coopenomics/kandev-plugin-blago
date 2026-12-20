@@ -81,13 +81,11 @@ func (p *BlagoPlugin) OpenOrCreateComponentTask(ctx context.Context, userID, wor
 		workflowID = wf.ID
 	}
 
-	repos := make([]pluginsdk.PluginTaskRepository, 0, len(comp.RepoIDs))
-	for _, rid := range comp.RepoIDs {
-		rid = strings.TrimSpace(rid)
-		if rid != "" {
-			repos = append(repos, pluginsdk.PluginTaskRepository{RepositoryID: rid})
-		}
+	primaryRepos, primaryRepo, extraRepos := p.resolvePrimaryAndExtraRepos(ctx, workspaceID, comp.RepoIDs)
+	if len(primaryRepos) == 0 {
+		return nil, errors.New("выберите хотя бы один репозиторий для компонента")
 	}
+	extraReposSection := formatExtraReposSection(primaryRepo.Name, extraRepos)
 
 	projTitle := ""
 	if proj != nil {
@@ -111,7 +109,7 @@ func (p *BlagoPlugin) OpenOrCreateComponentTask(ctx context.Context, userID, wor
 	} else {
 		taskTitle = formatTaskTitleWithIssue(comp.BlagoID, linkedIssueID, taskTitle)
 	}
-	desc := buildComponentTaskDescription(comp, projTitle)
+	desc := buildComponentTaskDescription(comp, projTitle, extraReposSection)
 	if linkedIssueID != "" {
 		desc = fmt.Sprintf("Задача Благороста **%s**.\nКоммиты оформлять в формате `[%s][@ant] <тип>: <действие> — <зачем>`.\n\n%s",
 			linkedIssueID, linkedIssueID, desc)
@@ -120,6 +118,13 @@ func (p *BlagoPlugin) OpenOrCreateComponentTask(ctx context.Context, userID, wor
 		"blago_kind":         "component",
 		"blago_component_id": comp.BlagoID,
 		"blago_project_id":   comp.ProjectBlagoID,
+	}
+	if len(extraRepos) > 0 {
+		extraIDs := make([]string, 0, len(extraRepos))
+		for _, er := range extraRepos {
+			extraIDs = append(extraIDs, er.ID)
+		}
+		meta["blago_extra_repo_ids"] = extraIDs
 	}
 	if linkedIssueID != "" {
 		meta["blago_issue_id"] = linkedIssueID
@@ -130,7 +135,7 @@ func (p *BlagoPlugin) OpenOrCreateComponentTask(ctx context.Context, userID, wor
 		Title:        taskTitle,
 		Description:  desc,
 		StartAgent:   req.StartAgent,
-		Repositories: repos,
+		Repositories: primaryRepos,
 		Metadata:     meta,
 	}
 	if strings.TrimSpace(req.AgentProfileID) != "" {
@@ -712,15 +717,28 @@ func (p *BlagoPlugin) createSubtaskForIssue(
 	if host == nil {
 		return nil, errors.New("plugin host is not connected")
 	}
-	repos := make([]pluginsdk.PluginTaskRepository, 0, len(comp.RepoIDs))
-	for _, rid := range comp.RepoIDs {
-		if rid != "" {
-			repos = append(repos, pluginsdk.PluginTaskRepository{RepositoryID: rid})
-		}
-	}
+	primaryRepos, primaryRepo, extraRepos := p.resolvePrimaryAndExtraRepos(ctx, workspaceID, comp.RepoIDs)
+	extraReposSection := formatExtraReposSection(primaryRepo.Name, extraRepos)
 	parentID := parentTaskID
 	desc := fmt.Sprintf("Задача Благороста **%s** (компонент #%s «%s»).\n\n%s\n\nКоммиты оформлять в формате `[%s][@ant] <тип>: <действие> — <зачем>`.",
 		iss.ID, comp.BlagoID, comp.Title, strings.TrimSpace(iss.Description), iss.ID)
+	if extraReposSection != "" {
+		desc += "\n\n" + extraReposSection
+	}
+
+	meta := map[string]any{
+		"blago_kind":         "issue",
+		"blago_issue_id":     iss.ID,
+		"blago_component_id": comp.BlagoID,
+		"blago_project_id":   comp.ProjectBlagoID,
+	}
+	if len(extraRepos) > 0 {
+		extraIDs := make([]string, 0, len(extraRepos))
+		for _, er := range extraRepos {
+			extraIDs = append(extraIDs, er.ID)
+		}
+		meta["blago_extra_repo_ids"] = extraIDs
+	}
 
 	input := pluginsdk.CreateTaskInput{
 		WorkspaceID:  workspaceID,
@@ -729,13 +747,8 @@ func (p *BlagoPlugin) createSubtaskForIssue(
 		Title:        truncateTaskTitle(fmt.Sprintf("[%s] %s", iss.ID, iss.Title)),
 		Description:  desc,
 		StartAgent:   startAgent,
-		Repositories: repos,
-		Metadata: map[string]any{
-			"blago_kind":         "issue",
-			"blago_issue_id":     iss.ID,
-			"blago_component_id": comp.BlagoID,
-			"blago_project_id":   comp.ProjectBlagoID,
-		},
+		Repositories: primaryRepos,
+		Metadata:     meta,
 	}
 	if strings.TrimSpace(agentProfileID) != "" {
 		ap := strings.TrimSpace(agentProfileID)
@@ -783,7 +796,76 @@ func (p *BlagoPlugin) pickDefaultWorkflow(ctx context.Context, workspaceID strin
 	return &wfs[0], nil
 }
 
-func buildComponentTaskDescription(comp *Component, projectTitle string) string {
+type taskRepoRef struct {
+	ID        string
+	Name      string
+	RemoteURL string
+}
+
+func selectPrimaryAndExtraRepos(repoIDs []string, catalog []pluginsdk.Repository) ([]pluginsdk.PluginTaskRepository, taskRepoRef, []taskRepoRef) {
+	byID := make(map[string]pluginsdk.Repository, len(catalog))
+	for _, r := range catalog {
+		if r.ID != "" {
+			byID[r.ID] = r
+		}
+	}
+	seen := make(map[string]bool, len(repoIDs))
+	ordered := make([]taskRepoRef, 0, len(repoIDs))
+	for _, raw := range repoIDs {
+		rid := strings.TrimSpace(raw)
+		if rid == "" || seen[rid] {
+			continue
+		}
+		seen[rid] = true
+		ref := taskRepoRef{ID: rid, Name: rid}
+		if r, ok := byID[rid]; ok {
+			if strings.TrimSpace(r.Name) != "" {
+				ref.Name = strings.TrimSpace(r.Name)
+			}
+			ref.RemoteURL = strings.TrimSpace(r.RemoteURL)
+		}
+		ordered = append(ordered, ref)
+	}
+	if len(ordered) == 0 {
+		return nil, taskRepoRef{}, nil
+	}
+	primary := []pluginsdk.PluginTaskRepository{{RepositoryID: ordered[0].ID}}
+	return primary, ordered[0], ordered[1:]
+}
+
+func (p *BlagoPlugin) resolvePrimaryAndExtraRepos(ctx context.Context, workspaceID string, repoIDs []string) ([]pluginsdk.PluginTaskRepository, taskRepoRef, []taskRepoRef) {
+	var catalog []pluginsdk.Repository
+	if host := p.Host(); host != nil && workspaceID != "" {
+		if list, _, err := host.Repositories().List(ctx, workspaceID, pluginsdk.Page{Limit: 100}); err == nil {
+			catalog = list
+		}
+	}
+	return selectPrimaryAndExtraRepos(repoIDs, catalog)
+}
+
+func formatExtraReposSection(primaryName string, extras []taskRepoRef) string {
+	if len(extras) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("### Дополнительные репозитории компонента\n")
+	if strings.TrimSpace(primaryName) != "" {
+		fmt.Fprintf(&b, "К задаче в BLAGODEV прикреплён основной репозиторий `%s` (для локального запуска без worktree).\n", primaryName)
+	} else {
+		b.WriteString("К задаче в BLAGODEV прикреплён один основной репозиторий (для локального запуска без worktree).\n")
+	}
+	b.WriteString("Дополнительные репозитории компонента (работай с ними напрямую на диске):\n")
+	for _, er := range extras {
+		if er.RemoteURL != "" {
+			fmt.Fprintf(&b, "- `%s` (%s)\n", er.Name, er.RemoteURL)
+		} else {
+			fmt.Fprintf(&b, "- `%s`\n", er.Name)
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func buildComponentTaskDescription(comp *Component, projectTitle, extraReposSection string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Компонент Благороста **#%s — %s**", comp.BlagoID, comp.Title)
 	if projectTitle != "" {
@@ -792,6 +874,10 @@ func buildComponentTaskDescription(comp *Component, projectTitle string) string 
 	b.WriteString(".\n\n")
 	if strings.TrimSpace(comp.Description) != "" {
 		b.WriteString(strings.TrimSpace(comp.Description))
+		b.WriteString("\n\n")
+	}
+	if strings.TrimSpace(extraReposSection) != "" {
+		b.WriteString(strings.TrimSpace(extraReposSection))
 		b.WriteString("\n\n")
 	}
 	b.WriteString("### Инструменты Благороста (MCP)\n")

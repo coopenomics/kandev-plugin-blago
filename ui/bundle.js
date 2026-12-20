@@ -2484,21 +2484,52 @@
                   h(
                     "div",
                     { style: { display: "flex", flexDirection: "column", gap: "0.35rem" } },
-                    h("span", { style: { fontSize: "0.75rem", color: "var(--muted-foreground)" } }, "Репозитории (выберите минимум один)"),
+                    h("span", { style: { fontSize: "0.75rem", color: "var(--muted-foreground)" } }, "Репозитории (первый выбранный — основной для запуска)"),
                     (catalog.repositories || []).map((r) => {
                       const rid = r.ID || r.id;
-                      const checked = selRepos.includes(rid);
+                      const idx = selRepos.indexOf(rid);
+                      const checked = idx >= 0;
+                      const isPrimary = idx === 0;
                       return h(
-                        "label",
-                        { key: rid, className: "kpb-row", style: { cursor: "pointer" } },
-                        h("input", {
-                          type: "checkbox",
-                          checked,
-                          onChange: () => setSelRepos((prev) => (prev.includes(rid) ? prev.filter((x) => x !== rid) : [...prev, rid])),
-                        }),
-                        h("span", null, r.Name || r.name)
+                        "div",
+                        { key: rid, className: "kpb-row", style: { justifyContent: "space-between", flexWrap: "nowrap" } },
+                        h(
+                          "label",
+                          { className: "kpb-row", style: { cursor: "pointer", minWidth: 0, flex: 1 } },
+                          h("input", {
+                            type: "checkbox",
+                            checked,
+                            onChange: () => setSelRepos((prev) => (prev.includes(rid) ? prev.filter((x) => x !== rid) : [...prev, rid])),
+                          }),
+                          h("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, r.Name || r.name)
+                        ),
+                        checked
+                          ? isPrimary
+                            ? h("span", { className: "kpb-badge kpb-badge-ok" }, "Основной")
+                            : h(
+                                "div",
+                                { className: "kpb-row", style: { gap: "0.25rem", flexWrap: "nowrap" } },
+                                h("span", { className: "kpb-badge" }, "Доп."),
+                                h(
+                                  "button",
+                                  {
+                                    type: "button",
+                                    className: "kpb-btn kpb-btn-sm",
+                                    onClick: () => setSelRepos((prev) => [rid, ...prev.filter((x) => x !== rid)]),
+                                  },
+                                  "Сделать основным"
+                                )
+                              )
+                          : null
                       );
-                    })
+                    }),
+                    selRepos.length > 1
+                      ? h(
+                          "span",
+                          { style: { fontSize: "0.72rem", color: "var(--muted-foreground)" } },
+                          "Локальный исполнитель откроет основной репозиторий без worktree; дополнительные попадут в контекст задачи."
+                        )
+                      : null
                   ),
                   h(
                     "label",
