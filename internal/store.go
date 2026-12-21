@@ -92,6 +92,7 @@ CREATE TABLE IF NOT EXISTS master_time_logs (
 	synced_to_blago INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_master_time_comp ON master_time_logs(component_blago_id);
+CREATE INDEX IF NOT EXISTS idx_master_time_user_started ON master_time_logs(user_id, started_at);
 
 CREATE TABLE IF NOT EXISTS task_links (
 	kind TEXT NOT NULL,
@@ -123,6 +124,7 @@ CREATE TABLE IF NOT EXISTS master_shifts (
 	note TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_master_shifts_user ON master_shifts(user_id, stopped_at);
+CREATE INDEX IF NOT EXISTS idx_master_shifts_user_started ON master_shifts(user_id, started_at);
 
 CREATE TABLE IF NOT EXISTS master_shift_activity (
 	shift_id TEXT NOT NULL,
@@ -670,6 +672,53 @@ func (s *Store) GetActiveMasterTimeLog(ctx context.Context, componentBlagoID str
 	return &l, nil
 }
 
+func (s *Store) GetMasterTimeLogByID(ctx context.Context, id string) (*MasterTimeLog, error) {
+	var l MasterTimeLog
+	var syncInt int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, component_blago_id, user_id, blago_issue_id, started_at, stopped_at, minutes, note, synced_to_blago
+		FROM master_time_logs WHERE id = ?
+	`, id).Scan(&l.ID, &l.ComponentBlagoID, &l.UserID, &l.BlagoIssueID, &l.StartedAt, &l.StoppedAt, &l.Minutes, &l.Note, &syncInt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	l.SyncedToBlago = syncInt == 1
+	return &l, nil
+}
+
+func (s *Store) ListMasterTimeLogsByUser(ctx context.Context, userID, sinceRFC3339 string, limit int) ([]MasterTimeLog, error) {
+	q := `SELECT id, component_blago_id, user_id, blago_issue_id, started_at, stopped_at, minutes, note, synced_to_blago FROM master_time_logs WHERE user_id = ?`
+	args := []any{userID}
+	if sinceRFC3339 != "" {
+		q += ` AND (started_at >= ? OR stopped_at = '')`
+		args = append(args, sinceRFC3339)
+	}
+	q += ` ORDER BY started_at DESC, id DESC`
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]MasterTimeLog, 0)
+	for rows.Next() {
+		var l MasterTimeLog
+		var syncInt int
+		if err := rows.Scan(&l.ID, &l.ComponentBlagoID, &l.UserID, &l.BlagoIssueID, &l.StartedAt, &l.StoppedAt, &l.Minutes, &l.Note, &syncInt); err != nil {
+			return nil, err
+		}
+		l.SyncedToBlago = syncInt == 1
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
 // --- Task Links (Component <-> Root Task, Issue <-> Subtask) ---
 
 func (s *Store) UpsertTaskLink(ctx context.Context, link TaskLink) error {
@@ -1039,4 +1088,78 @@ func (s *Store) ListShiftActivity(ctx context.Context, shiftID string) ([]ShiftA
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) ListShiftsByUser(ctx context.Context, userID, sinceRFC3339 string, limit int) ([]MasterShift, error) {
+	q := `SELECT id, user_id, started_at, stopped_at, auto_stop_at, source, total_minutes, note FROM master_shifts WHERE user_id = ?`
+	args := []any{userID}
+	if sinceRFC3339 != "" {
+		q += ` AND (started_at >= ? OR stopped_at = '')`
+		args = append(args, sinceRFC3339)
+	}
+	q += ` ORDER BY started_at DESC`
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]MasterShift, 0)
+	for rows.Next() {
+		var sh MasterShift
+		if err := rows.Scan(&sh.ID, &sh.UserID, &sh.StartedAt, &sh.StoppedAt, &sh.AutoStopAt, &sh.Source, &sh.TotalMinutes, &sh.Note); err != nil {
+			return nil, err
+		}
+		out = append(out, sh)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListShiftActivitiesForShifts(ctx context.Context, shiftIDs []string) (map[string][]ShiftActivityItem, error) {
+	out := make(map[string][]ShiftActivityItem, len(shiftIDs))
+	if len(shiftIDs) == 0 {
+		return out, nil
+	}
+	const chunkSize = 200
+	for start := 0; start < len(shiftIDs); start += chunkSize {
+		end := start + chunkSize
+		if end > len(shiftIDs) {
+			end = len(shiftIDs)
+		}
+		chunk := shiftIDs[start:end]
+		placeholders := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			placeholders[i] = "?"
+			args[i] = id
+		}
+		q := fmt.Sprintf(`
+			SELECT shift_id, component_blago_id, events_count, last_event_at
+			FROM master_shift_activity
+			WHERE shift_id IN (%s)
+			ORDER BY events_count DESC, last_event_at DESC
+		`, strings.Join(placeholders, ","))
+		rows, err := s.db.QueryContext(ctx, q, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var sid string
+			var item ShiftActivityItem
+			if err := rows.Scan(&sid, &item.ComponentBlagoID, &item.EventsCount, &item.LastEventAt); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			out[sid] = append(out[sid], item)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
 }

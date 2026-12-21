@@ -189,6 +189,14 @@
   background: rgba(245, 158, 11, 0.16);
   color: #f59e0b;
 }
+.kpb-badge-err {
+  background: rgba(239, 68, 68, 0.16);
+  color: #ef4444;
+}
+.kpb-badge-info {
+  background: rgba(59, 130, 246, 0.16);
+  color: #3b82f6;
+}
 .kpb-card {
   border: 1px solid var(--border);
   border-radius: 0.5rem;
@@ -390,6 +398,147 @@
   color: var(--muted-foreground);
   font-size: 0.7rem;
 }
+.kpb-modal-tabs {
+  display: flex;
+  gap: 0.25rem;
+  border-bottom: 1px solid var(--border);
+  margin: -0.25rem 0 0.1rem;
+}
+.kpb-modal-tab {
+  padding: 0.45rem 0.75rem;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+.kpb-modal-tab:hover {
+  color: var(--foreground);
+}
+.kpb-modal-tab.active {
+  color: var(--foreground);
+  border-bottom-color: var(--primary);
+}
+.kpb-hist-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+.kpb-hist-kpi {
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--background);
+  padding: 0.65rem 0.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+.kpb-hist-kpi-label {
+  font-size: 0.72rem;
+  color: var(--muted-foreground);
+}
+.kpb-hist-kpi-val {
+  font-size: 1rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.kpb-hist-kpi-sub {
+  font-size: 0.72rem;
+  color: var(--muted-foreground);
+}
+.kpb-hist-day {
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--card);
+  overflow: hidden;
+}
+.kpb-hist-day-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  padding: 0.65rem 0.9rem;
+  background: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
+.kpb-hist-bar {
+  width: 64px;
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--muted);
+  overflow: hidden;
+  display: inline-block;
+  vertical-align: middle;
+}
+.kpb-hist-bar-fill {
+  height: 100%;
+  background: #10b981;
+  border-radius: 9999px;
+}
+.kpb-hist-shift {
+  padding: 0.6rem 0.9rem;
+  border-top: 1px solid var(--border);
+  background: var(--background);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+.kpb-hist-shift-alloc {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  padding: 0.28rem 0.45rem;
+  border-radius: 0.375rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  font-size: 0.78rem;
+}
+.kpb-hist-link {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--foreground);
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+.kpb-hist-link:hover {
+  text-decoration: underline;
+  color: var(--primary);
+}
+.kpb-sidebar-nav-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: 0.375rem;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+.kpb-sidebar-nav-btn:hover {
+  background: var(--muted);
+}
+.kpb-sidebar-nav-btn.active {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  border-color: var(--primary);
+}
+@media (max-width: 640px) {
+  .kpb-hist-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}
 `;
 
   function escapeHtml(str) {
@@ -486,6 +635,107 @@
     if (Number.isNaN(d.getTime())) return "";
     const pad = (n) => String(n).padStart(2, "0");
     return `${pad(d.getDate())}.${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function formatDurationRU(minutes) {
+    const m = Math.max(0, Math.round(Number(minutes) || 0));
+    const hrs = Math.floor(m / 60);
+    const rem = m % 60;
+    if (hrs <= 0) return `${rem} мин`;
+    if (rem === 0) return `${hrs} ч`;
+    return `${hrs} ч ${rem} мин`;
+  }
+
+  function pluralizeRU(n, one, few, many) {
+    const abs = Math.abs(Number(n) || 0) % 100;
+    const last = abs % 10;
+    if (abs >= 11 && abs <= 19) return `${n} ${many}`;
+    if (last === 1) return `${n} ${one}`;
+    if (last >= 2 && last <= 4) return `${n} ${few}`;
+    return `${n} ${many}`;
+  }
+
+  function parseYMD(ymd) {
+    const m = String(ymd || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return null;
+    return new Date(Date.UTC(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10), 12, 0, 0));
+  }
+
+  function formatHistoryDayLabel(dateStr, todayDate) {
+    const d = parseYMD(dateStr);
+    if (!d) return String(dateStr || "");
+    const today = parseYMD(todayDate);
+    let prefix = "";
+    if (today) {
+      const diffDays = Math.round((today.getTime() - d.getTime()) / 86400000);
+      if (diffDays === 0) prefix = "Сегодня";
+      else if (diffDays === 1) prefix = "Вчера";
+      else if (diffDays === 2) prefix = "Позавчера";
+    }
+    try {
+      const sameYear = today && today.getUTCFullYear() === d.getUTCFullYear();
+      const dateText = new Intl.DateTimeFormat("ru-RU", {
+        day: "numeric",
+        month: "long",
+        year: sameYear ? undefined : "numeric",
+        timeZone: "UTC",
+      }).format(d);
+      const wd = new Intl.DateTimeFormat("ru-RU", {
+        weekday: "short",
+        timeZone: "UTC",
+      }).format(d).replace(/\.$/, "");
+      return prefix ? `${prefix} · ${dateText} (${wd})` : `${dateText} (${wd})`;
+    } catch (_) {
+      return prefix ? `${prefix} · ${dateStr}` : dateStr;
+    }
+  }
+
+  function formatDateInTZ(iso, tz) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    try {
+      return new Intl.DateTimeFormat("en-CA", {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        timeZone: tz || undefined,
+      }).format(d);
+    } catch (_) {
+      return iso.slice(0, 10);
+    }
+  }
+
+  function formatDayMonthClock(iso, tz) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    try {
+      const dayPart = new Intl.DateTimeFormat("ru-RU", {
+        day: "2-digit",
+        month: "2-digit",
+        timeZone: tz || undefined,
+      }).format(d);
+      return `${dayPart} ${formatClockTime(iso, tz)}`;
+    } catch (_) {
+      return formatShortTime(iso);
+    }
+  }
+
+  function formatShiftRange(startedAt, stoppedAt, active, tz) {
+    const startClock = formatClockTime(startedAt, tz);
+    if (active || !stoppedAt) {
+      return `${startClock} – сейчас`;
+    }
+    if (startedAt === stoppedAt) {
+      return startClock;
+    }
+    const startDay = formatDateInTZ(startedAt, tz);
+    const stopDay = formatDateInTZ(stoppedAt, tz);
+    if (startDay && stopDay && startDay !== stopDay) {
+      return `${formatDayMonthClock(startedAt, tz)} – ${formatDayMonthClock(stoppedAt, tz)}`;
+    }
+    return `${startClock} – ${formatClockTime(stoppedAt, tz)}`;
   }
 
   const WEEKDAYS = [
@@ -716,7 +966,16 @@
 
       // Shared Master Timer store so main-top-bar and /blago stay synchronized
       const timerStore = (() => {
-        let state = { me: null, activeTimer: null, tick: 0, scheduleModalOpen: false, modalHostId: "" };
+        let state = {
+          me: null,
+          activeTimer: null,
+          tick: 0,
+          scheduleModalOpen: false,
+          scheduleModalTab: "schedule",
+          historyComponentFilter: "",
+          modalHostId: "",
+          pendingBlagoView: null,
+        };
         let lastRefreshAt = 0;
         let pollId = null;
         let tickId = null;
@@ -777,18 +1036,62 @@
           emit();
         };
 
-        const openScheduleModal = (preferredHostId) => {
+        const openModalWithTab = (tab, preferredHostId, componentId) => {
           const owner = (preferredHostId && modalHosts.includes(preferredHostId))
             ? preferredHostId
             : (modalHosts[modalHosts.length - 1] || state.modalHostId);
-          state = Object.assign({}, state, { scheduleModalOpen: true, modalHostId: owner });
+          state = Object.assign({}, state, {
+            scheduleModalOpen: true,
+            scheduleModalTab: tab || "schedule",
+            historyComponentFilter: componentId || "",
+            modalHostId: owner,
+          });
           emit();
           refreshIfStale(3000);
+        };
+
+        const openScheduleModal = (preferredHostId) => {
+          openModalWithTab("schedule", preferredHostId, "");
+        };
+
+        const openHistoryModal = (preferredHostId, componentId) => {
+          openModalWithTab("history", preferredHostId, componentId || "");
+        };
+
+        const setScheduleModalTab = (tab) => {
+          state = Object.assign({}, state, { scheduleModalTab: tab || "schedule" });
+          emit();
         };
 
         const closeScheduleModal = () => {
           state = Object.assign({}, state, { scheduleModalOpen: false });
           emit();
+        };
+
+        const openFullHistoryPage = (componentId) => {
+          state = Object.assign({}, state, {
+            scheduleModalOpen: false,
+            pendingBlagoView: { mode: "time_history", componentId: componentId || "", seq: Date.now() },
+          });
+          emit();
+          host.navigate("/blago");
+        };
+
+        const openComponentPage = (componentId) => {
+          state = Object.assign({}, state, {
+            scheduleModalOpen: false,
+            pendingBlagoView: { mode: "component", componentId: componentId || "", seq: Date.now() },
+          });
+          emit();
+          host.navigate("/blago");
+        };
+
+        const consumePendingBlagoView = () => {
+          const pending = state.pendingBlagoView;
+          if (!pending) return null;
+          state = Object.assign({}, state, { pendingBlagoView: null });
+          emit();
+          return pending;
         };
 
         const stopIntervals = () => {
@@ -831,7 +1134,12 @@
           refreshIfStale,
           setActiveTimer,
           openScheduleModal,
+          openHistoryModal,
+          setScheduleModalTab,
           closeScheduleModal,
+          openFullHistoryPage,
+          openComponentPage,
+          consumePendingBlagoView,
           registerModalHost,
           destroy,
         };
@@ -905,6 +1213,11 @@
         const openSchedule = (e) => {
           if (e) e.stopPropagation();
           timerStore.openScheduleModal(hostId);
+        };
+
+        const openHistory = (e) => {
+          if (e) e.stopPropagation();
+          timerStore.openHistoryModal(hostId, "");
         };
 
         const startGlobalShift = async (e) => {
@@ -1020,6 +1333,18 @@
           "📅"
         );
 
+        const histBtn = h(
+          "button",
+          {
+            type: "button",
+            className: "kpb-chip kpb-chip-icon",
+            disabled: busy,
+            title: "История распределения времени Мастера по дням и задачам",
+            onClick: openHistory,
+          },
+          "📊"
+        );
+
         const shift = activeTimer && activeTimer.active_shift;
         const activeLog = activeTimer && activeTimer.active_log;
         const autoMode = !!(sched && sched.enabled);
@@ -1118,6 +1443,7 @@
             "div",
             { className: "kpb-row", style: { gap: "0.25rem", flexWrap: "nowrap" } },
             renderTooltip(btn, tipContent),
+            histBtn,
             schedBtn
           ));
         }
@@ -1148,7 +1474,12 @@
             h("div", null, compLabel),
             h("div", { className: "kpb-timer-tip-foot" }, "Нажмите, чтобы остановить и записать")
           );
-          return withModal(renderTooltip(btn, tipContent));
+          return withModal(h(
+            "div",
+            { className: "kpb-row", style: { gap: "0.25rem", flexWrap: "nowrap" } },
+            renderTooltip(btn, tipContent),
+            histBtn
+          ));
         }
 
         if (me && me.linked) {
@@ -1170,7 +1501,12 @@
               h("div", { style: { fontWeight: 600 } }, "Рабочий график не настроен"),
               h("div", { style: { color: "var(--muted-foreground)" } }, "Укажите рабочие дни, часы и дневной лимит — смена Мастера будет запускаться и останавливаться автоматически.")
             );
-            return withModal(renderTooltip(btn, tipContent));
+            return withModal(h(
+              "div",
+              { className: "kpb-row", style: { gap: "0.25rem", flexWrap: "nowrap" } },
+              renderTooltip(btn, tipContent),
+              histBtn
+            ));
           }
 
           if (isPaused) {
@@ -1205,6 +1541,7 @@
               "div",
               { className: "kpb-row", style: { gap: "0.25rem", flexWrap: "nowrap" } },
               renderTooltip(btn, tipContent),
+              histBtn,
               schedBtn
             ));
           }
@@ -1239,7 +1576,7 @@
                   nextLabel ? `Следующий запуск: ${nextLabel}` : null,
                 ].filter(Boolean).join(" · ")
               ),
-              h("div", { className: "kpb-timer-tip-foot" }, "Нажмите, чтобы изменить рабочий график")
+              h("div", { className: "kpb-timer-tip-foot" }, "Нажмите, чтобы изменить график · 📊 — история распределения")
             );
             const manualBtn = !dailyLimitReached
               ? h(
@@ -1258,6 +1595,7 @@
               "div",
               { className: "kpb-row", style: { gap: "0.25rem", flexWrap: "nowrap" } },
               renderTooltip(btn, tipContent),
+              histBtn,
               manualBtn
             ));
           }
@@ -1289,6 +1627,7 @@
             "div",
             { className: "kpb-row", style: { gap: "0.25rem", flexWrap: "nowrap" } },
             renderTooltip(btn, tipContent),
+            histBtn,
             schedBtn
           ));
         }
@@ -1296,9 +1635,595 @@
         return null;
       }
 
+      function MasterTimeHistoryView(props) {
+        const compact = !!(props && props.compact);
+        const initialComponentId = (props && props.initialComponentId) || "";
+        const onSelectComponent = props && props.onSelectComponent;
+        const onOpenFullPage = props && props.onOpenFullPage;
+        const onOpenSchedule = props && props.onOpenSchedule;
+        const snap = useMasterTimerState();
+        const activeTimer = snap.activeTimer;
+
+        const [daysLimit, setDaysLimit] = useState(14);
+        const [compFilter, setCompFilter] = useState(initialComponentId);
+        const [history, setHistory] = useState(null);
+        const [loading, setLoading] = useState(true);
+        const [errMsg, setErrMsg] = useState("");
+        const [retryingId, setRetryingId] = useState("");
+        const [expandedDays, setExpandedDays] = useState({});
+
+        useEffect(() => {
+          setCompFilter(initialComponentId || "");
+        }, [initialComponentId]);
+
+        const loadHistory = useCallback(async (targetDays) => {
+          setLoading(true);
+          setErrMsg("");
+          try {
+            const d = typeof targetDays === "number" ? targetDays : daysLimit;
+            const res = await callTimeAction("blago.time.history", "history", { days: d });
+            setHistory(res);
+          } catch (err) {
+            setErrMsg((err && err.message) || "Не удалось загрузить историю распределения времени");
+          } finally {
+            setLoading(false);
+          }
+        }, [daysLimit]);
+
+        const refreshKey = activeTimer
+          ? `${activeTimer.worked_today_minutes || 0}:${(activeTimer.active_shift && activeTimer.active_shift.id) || ""}:${(activeTimer.active_log && activeTimer.active_log.id) || ""}`
+          : "";
+
+        useEffect(() => {
+          loadHistory(daysLimit);
+        }, [daysLimit, refreshKey]);
+
+        const handleRetrySync = async (logId) => {
+          if (!logId || retryingId) return;
+          setRetryingId(logId);
+          try {
+            await callTimeAction("blago.time.retry_sync", "retry_sync", { log_id: logId });
+            host.toast.success("Начисление отправлено в Благорост");
+            await loadHistory(daysLimit);
+          } catch (err) {
+            host.toast.error((err && err.message) || "Не удалось отправить запись в Благорост");
+          } finally {
+            setRetryingId("");
+          }
+        };
+
+        const tz = (history && history.timezone) || (activeTimer && activeTimer.schedule && activeTimer.schedule.timezone) || detectBrowserTimezone();
+        const todayDate = (history && history.today_date) || formatDateInTZ(new Date().toISOString(), tz);
+        const allComponents = (history && history.summary && history.summary.by_component) || [];
+
+        const filteredView = useMemo(() => {
+          if (!history) return null;
+          const daysList = history.days || [];
+          if (!compFilter) {
+            return { summary: history.summary || {}, days: daysList };
+          }
+          const outDays = [];
+          const summary = {
+            total_days: 0,
+            total_shifts: 0,
+            total_manual: 0,
+            total_minutes: 0,
+            allocated_minutes: 0,
+            synced_minutes: 0,
+            unsynced_count: 0,
+            by_component: [],
+          };
+          const compAgg = {};
+
+          daysList.forEach((day) => {
+            const matchedEntries = [];
+            let dayTotal = 0;
+            let dayAlloc = 0;
+            let daySynced = 0;
+            let dayUnsynced = 0;
+            let dayShifts = 0;
+            let dayManual = 0;
+            let dayHasActive = false;
+
+            (day.entries || []).forEach((entry) => {
+              const allocs = (entry.allocations || []).filter((a) => a.component_blago_id === compFilter);
+              if (allocs.length === 0) return;
+              let eAlloc = 0;
+              let eSynced = 0;
+              let eUnsynced = 0;
+              allocs.forEach((a) => {
+                eAlloc += a.minutes || 0;
+                if (a.synced_to_blago) eSynced += a.minutes || 0;
+                else if (!a.pending && (a.minutes || 0) > 0) eUnsynced++;
+              });
+              matchedEntries.push(Object.assign({}, entry, {
+                allocations: allocs,
+                allocated_minutes: eAlloc,
+                synced_minutes: eSynced,
+                unsynced_count: eUnsynced,
+              }));
+              dayTotal += entry.total_minutes || 0;
+              dayAlloc += eAlloc;
+              daySynced += eSynced;
+              dayUnsynced += eUnsynced;
+              if (entry.kind === "shift") dayShifts++;
+              else dayManual++;
+              if (entry.active) dayHasActive = true;
+            });
+
+            if (matchedEntries.length === 0) return;
+
+            const dayComps = (day.components || []).filter((c) => c.component_blago_id === compFilter);
+            dayComps.forEach((c) => {
+              if (!compAgg[c.component_blago_id]) {
+                compAgg[c.component_blago_id] = Object.assign({}, c, { minutes: 0, synced_minutes: 0, unsynced_count: 0, events_count: 0 });
+              }
+              compAgg[c.component_blago_id].minutes += c.minutes || 0;
+              compAgg[c.component_blago_id].synced_minutes += c.synced_minutes || 0;
+              compAgg[c.component_blago_id].unsynced_count += c.unsynced_count || 0;
+              compAgg[c.component_blago_id].events_count += c.events_count || 0;
+            });
+
+            outDays.push(Object.assign({}, day, {
+              total_shift_minutes: dayTotal,
+              allocated_minutes: dayAlloc,
+              synced_minutes: daySynced,
+              unsynced_count: dayUnsynced,
+              shifts_count: dayShifts,
+              manual_count: dayManual,
+              has_active_shift: dayHasActive,
+              components: dayComps,
+              entries: matchedEntries,
+            }));
+
+            summary.total_days++;
+            summary.total_shifts += dayShifts;
+            summary.total_manual += dayManual;
+            summary.total_minutes += dayTotal;
+            summary.allocated_minutes += dayAlloc;
+            summary.synced_minutes += daySynced;
+            summary.unsynced_count += dayUnsynced;
+          });
+
+          summary.by_component = Object.values(compAgg).map((c) => Object.assign({}, c, {
+            hours: minutesToFactHours(c.minutes),
+            percent: 100,
+          }));
+          return { summary, days: outDays };
+        }, [history, compFilter]);
+
+        const summary = (filteredView && filteredView.summary) || {};
+        const days = (filteredView && filteredView.days) || [];
+        const periodOptions = [
+          { value: 7, label: "7 дней" },
+          { value: 14, label: "14 дней" },
+          { value: 30, label: "30 дней" },
+          { value: 0, label: "Всё время" },
+        ];
+
+        const toggleDayDetails = (dateKey, defaultOpen) => {
+          setExpandedDays((prev) => {
+            const cur = Object.prototype.hasOwnProperty.call(prev, dateKey) ? prev[dateKey] : defaultOpen;
+            return Object.assign({}, prev, { [dateKey]: !cur });
+          });
+        };
+
+        const renderSyncBadge = (alloc) => {
+          if (alloc.pending) {
+            return h("span", { className: "kpb-badge kpb-badge-info", title: "Смена ещё идёт — время начислится после остановки или автостопа" }, "● Прогноз");
+          }
+          if (alloc.synced_to_blago) {
+            return h("span", { className: "kpb-badge kpb-badge-ok", title: "Фактические часы отправлены в Благорост (blago push)" }, "✓ В Благоросте");
+          }
+          return h(
+            "div",
+            { className: "kpb-row", style: { gap: "0.3rem", flexWrap: "nowrap" } },
+            h("span", { className: "kpb-badge kpb-badge-err", title: "Запись сохранена локально, но не отправлена в Благорост" }, "⏳ Не отправлено"),
+            alloc.log_id
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "kpb-btn kpb-btn-sm",
+                    disabled: retryingId === alloc.log_id,
+                    onClick: () => handleRetrySync(alloc.log_id),
+                  },
+                  retryingId === alloc.log_id ? "Отправка..." : "Повторить"
+                )
+              : null
+          );
+        };
+
+        const renderCompTitle = (compId, compTitle, projTitle) => {
+          const label = `#${compId}${compTitle ? ` ${compTitle}` : ""}`;
+          return h(
+            "div",
+            { style: { minWidth: 0 } },
+            onSelectComponent
+              ? h("button", { type: "button", className: "kpb-hist-link", onClick: () => onSelectComponent(compId) }, label)
+              : h("span", { style: { fontWeight: 500 } }, label),
+            projTitle ? h("div", { style: { fontSize: "0.7rem", color: "var(--muted-foreground)" } }, projTitle) : null
+          );
+        };
+
+        const entryKindLabel = (entry) => {
+          if (entry.kind === "manual") return "Ручная запись";
+          if (entry.kind === "component_timer") return "Таймер компонента";
+          return entry.source === "auto" ? "Автосмена" : "Смена вручную";
+        };
+
+        return h(
+          "div",
+          { style: { display: "flex", flexDirection: "column", gap: compact ? "0.75rem" : "1rem" } },
+          // Filter bar
+          h(
+            "div",
+            { className: "kpb-row", style: { justifyContent: "space-between", gap: "0.5rem" } },
+            h(
+              "div",
+              { className: "kpb-row", style: { gap: "0.3rem" } },
+              periodOptions.map((opt) =>
+                h(
+                  "button",
+                  {
+                    key: opt.value,
+                    type: "button",
+                    className: "kpb-btn kpb-btn-sm" + (daysLimit === opt.value ? " kpb-btn-primary" : ""),
+                    onClick: () => setDaysLimit(opt.value),
+                  },
+                  opt.label
+                )
+              )
+            ),
+            h(
+              "div",
+              { className: "kpb-row", style: { gap: "0.4rem" } },
+              allComponents.length > 0
+                ? h(
+                    "select",
+                    {
+                      className: "kpb-select",
+                      style: { width: compact ? "190px" : "240px", padding: "0.25rem 0.5rem", fontSize: "0.78rem" },
+                      value: compFilter,
+                      onChange: (e) => setCompFilter(e.target.value),
+                    },
+                    h("option", { value: "" }, `Все компоненты (${allComponents.length})`),
+                    allComponents.map((c) =>
+                      h("option", { key: c.component_blago_id, value: c.component_blago_id }, `#${c.component_blago_id} ${c.component_title || ""}`)
+                    )
+                  )
+                : null,
+              h("button", { type: "button", className: "kpb-btn kpb-btn-sm", disabled: loading, onClick: () => loadHistory(daysLimit), title: "Обновить историю" }, loading ? "⟳" : "↻ Обновить"),
+              onOpenSchedule
+                ? h("button", { type: "button", className: "kpb-btn kpb-btn-sm", onClick: onOpenSchedule }, "📅 График")
+                : null,
+              onOpenFullPage
+                ? h("button", { type: "button", className: "kpb-btn kpb-btn-sm", onClick: () => onOpenFullPage(compFilter) }, "На весь экран ↗")
+                : null
+            )
+          ),
+          errMsg ? h("div", { className: "kpb-card", style: { color: "#ef4444", fontSize: "0.8125rem" } }, errMsg) : null,
+          loading && !history
+            ? h("div", { className: "kpb-card", style: { color: "var(--muted-foreground)" } }, "Загрузка истории распределения времени...")
+            : h(
+                React.Fragment,
+                null,
+                // KPI cards
+                h(
+                  "div",
+                  { className: "kpb-hist-kpi-grid" },
+                  h(
+                    "div",
+                    { className: "kpb-hist-kpi" },
+                    h("span", { className: "kpb-hist-kpi-label" }, compFilter ? "Учтено по компоненту" : "Отработано по сменам"),
+                    h("span", { className: "kpb-hist-kpi-val" }, formatDurationRU(compFilter ? summary.allocated_minutes : summary.total_minutes)),
+                    h(
+                      "span",
+                      { className: "kpb-hist-kpi-sub" },
+                      [
+                        pluralizeRU(summary.total_days || 0, "день", "дня", "дней"),
+                        summary.total_shifts ? pluralizeRU(summary.total_shifts, "смена", "смены", "смен") : null,
+                        summary.total_manual ? `ручных: ${summary.total_manual}` : null,
+                      ].filter(Boolean).join(" · ")
+                    )
+                  ),
+                  h(
+                    "div",
+                    { className: "kpb-hist-kpi" },
+                    h("span", { className: "kpb-hist-kpi-label" }, "Распределено по задачам"),
+                    h("span", { className: "kpb-hist-kpi-val" }, formatHours(summary.allocated_minutes || 0)),
+                    h("span", { className: "kpb-hist-kpi-sub" }, `${summary.allocated_minutes || 0} мин · пояс ${tz}`)
+                  ),
+                  h(
+                    "div",
+                    { className: "kpb-hist-kpi" },
+                    h("span", { className: "kpb-hist-kpi-label" }, "Отправка в Благорост"),
+                    h(
+                      "span",
+                      {
+                        className: "kpb-hist-kpi-val",
+                        style: { color: (summary.unsynced_count || 0) > 0 ? "#ef4444" : "#10b981" },
+                      },
+                      (summary.unsynced_count || 0) > 0
+                        ? `⚠ Не отправлено: ${summary.unsynced_count}`
+                        : `✓ ${formatHours(summary.synced_minutes || 0)}`
+                    ),
+                    h(
+                      "span",
+                      { className: "kpb-hist-kpi-sub" },
+                      (summary.unsynced_count || 0) > 0
+                        ? `Подтверждено: ${formatHours(summary.synced_minutes || 0)} (${summary.synced_minutes || 0} мин)`
+                        : "Все завершённые начисления синхронизированы"
+                    )
+                  )
+                ),
+                // Period totals by component (when unfiltered)
+                !compFilter && allComponents.length > 0
+                  ? h(
+                      "div",
+                      { className: "kpb-card", style: { padding: "0.75rem 0.9rem", display: "flex", flexDirection: "column", gap: "0.45rem" } },
+                      h(
+                        "div",
+                        { className: "kpb-row", style: { justifyContent: "space-between" } },
+                        h("strong", { style: { fontSize: "0.8125rem" } }, "Итог периода по компонентам и задачам Благороста"),
+                        h("span", { style: { fontSize: "0.72rem", color: "var(--muted-foreground)" } }, "Клик по компоненту фильтрует дни")
+                      ),
+                      h(
+                        "div",
+                        { style: { display: "flex", flexDirection: "column", gap: "0.3rem" } },
+                        allComponents.map((c) =>
+                          h(
+                            "div",
+                            {
+                              key: c.component_blago_id,
+                              className: "kpb-row",
+                              style: { justifyContent: "space-between", fontSize: "0.8rem", padding: "0.2rem 0", borderTop: "1px solid var(--border)" },
+                            },
+                            h(
+                              "div",
+                              { className: "kpb-row", style: { gap: "0.45rem", minWidth: 0, flex: 1 } },
+                              h(
+                                "button",
+                                {
+                                  type: "button",
+                                  className: "kpb-hist-link",
+                                  onClick: () => setCompFilter(c.component_blago_id),
+                                  title: "Показать дни только по этому компоненту",
+                                },
+                                `#${c.component_blago_id}${c.component_title ? ` ${c.component_title}` : ""}`
+                              ),
+                              c.blago_issue_id ? h("span", { className: "kpb-badge", style: { fontFamily: "monospace" } }, c.blago_issue_id) : null
+                            ),
+                            h(
+                              "div",
+                              { className: "kpb-row", style: { gap: "0.5rem", flexWrap: "nowrap", fontVariantNumeric: "tabular-nums" } },
+                              h(
+                                "span",
+                                { className: "kpb-hist-bar" },
+                                h("span", { className: "kpb-hist-bar-fill", style: { width: `${Math.min(100, Math.max(2, c.percent || 0))}%` } })
+                              ),
+                              h("span", { style: { color: "var(--muted-foreground)", width: "36px", textAlign: "right", fontSize: "0.74rem" } }, `${c.percent || 0}%`),
+                              h("strong", { style: { minWidth: "74px", textAlign: "right" } }, formatDurationRU(c.minutes)),
+                              h("span", { style: { color: "var(--muted-foreground)", minWidth: "52px", textAlign: "right", fontSize: "0.74rem" } }, formatHours(c.minutes)),
+                              c.unsynced_count > 0
+                                ? h("span", { className: "kpb-badge kpb-badge-err" }, `⏳ ${c.unsynced_count}`)
+                                : c.has_pending && c.synced_minutes === 0
+                                  ? h("span", { className: "kpb-badge kpb-badge-info" }, "●")
+                                  : h("span", { className: "kpb-badge kpb-badge-ok" }, "✓")
+                            )
+                          )
+                        )
+                      )
+                    )
+                  : null,
+                // Day-by-day breakdown
+                days.length === 0
+                  ? h(
+                      "div",
+                      { className: "kpb-card", style: { color: "var(--muted-foreground)", textAlign: "center", padding: "1.5rem" } },
+                      compFilter
+                        ? "За выбранный период начислений по этому компоненту не найдено."
+                        : "За выбранный период смен и начислений Мастера пока нет."
+                    )
+                  : days.map((day, idx) => {
+                      const defaultOpen = idx < 2 || day.unsynced_count > 0;
+                      const isExpanded = Object.prototype.hasOwnProperty.call(expandedDays, day.date)
+                        ? expandedDays[day.date]
+                        : defaultOpen;
+                      const dayStatusBadge = day.unsynced_count > 0
+                        ? h("span", { className: "kpb-badge kpb-badge-err" }, `⚠ Не отправлено: ${day.unsynced_count}`)
+                        : day.has_active_shift
+                          ? h("span", { className: "kpb-badge kpb-badge-info" }, "● Смена идёт")
+                          : day.allocated_minutes === 0 && day.total_shift_minutes > 0
+                            ? h("span", { className: "kpb-badge" }, "Без активности")
+                            : h("span", { className: "kpb-badge kpb-badge-ok" }, "✓ В Благоросте");
+
+                      return h(
+                        "div",
+                        { key: day.date, className: "kpb-hist-day" },
+                        h(
+                          "div",
+                          { className: "kpb-hist-day-head" },
+                          h(
+                            "div",
+                            { className: "kpb-row", style: { gap: "0.5rem" } },
+                            h("strong", { style: { fontSize: "0.875rem" } }, formatHistoryDayLabel(day.date, todayDate)),
+                            dayStatusBadge
+                          ),
+                          h(
+                            "div",
+                            { className: "kpb-row", style: { gap: "0.55rem", fontSize: "0.78rem", fontVariantNumeric: "tabular-nums" } },
+                            h(
+                              "span",
+                              { style: { fontWeight: 600 } },
+                              `${formatDurationRU(compFilter ? day.allocated_minutes : day.total_shift_minutes)} (${formatHours(day.allocated_minutes)})`
+                            ),
+                            h(
+                              "span",
+                              { style: { color: "var(--muted-foreground)" } },
+                              [
+                                day.shifts_count > 0 ? pluralizeRU(day.shifts_count, "смена", "смены", "смен") : null,
+                                day.manual_count > 0 ? `ручных: ${day.manual_count}` : null,
+                              ].filter(Boolean).join(" · ")
+                            ),
+                            h(
+                              "button",
+                              {
+                                type: "button",
+                                className: "kpb-btn kpb-btn-sm",
+                                onClick: () => toggleDayDetails(day.date, defaultOpen),
+                              },
+                              isExpanded ? "Скрыть смены ▴" : `Смены (${(day.entries || []).length}) ▾`
+                            )
+                          )
+                        ),
+                        // Summary by component/task for this day
+                        (day.components || []).length === 0
+                          ? h(
+                              "div",
+                              { style: { padding: "0.65rem 0.9rem", fontSize: "0.8rem", color: "var(--muted-foreground)" } },
+                              "Активности по компонентам за этот день не было — время не распределялось."
+                            )
+                          : h(
+                              "table",
+                              { className: "kpb-table" },
+                              h(
+                                "thead",
+                                null,
+                                h(
+                                  "tr",
+                                  null,
+                                  h("th", null, "Компонент"),
+                                  h("th", null, "Задача"),
+                                  h("th", null, "Активность"),
+                                  h("th", { style: { textAlign: "right" } }, "Начислено"),
+                                  h("th", { style: { textAlign: "right" } }, "Статус")
+                                )
+                              ),
+                              h(
+                                "tbody",
+                                null,
+                                (day.components || []).map((c) =>
+                                  h(
+                                    "tr",
+                                    { key: c.component_blago_id },
+                                    h("td", null, renderCompTitle(c.component_blago_id, c.component_title, c.project_title)),
+                                    h(
+                                      "td",
+                                      { style: { fontFamily: "monospace", whiteSpace: "nowrap" } },
+                                      c.blago_issue_id
+                                        ? h("span", { className: "kpb-badge", style: { fontFamily: "monospace" } }, c.blago_issue_id)
+                                        : h("span", { style: { color: "var(--muted-foreground)" } }, "—")
+                                    ),
+                                    h(
+                                      "td",
+                                      { style: { whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" } },
+                                      h(
+                                        "div",
+                                        { className: "kpb-row", style: { gap: "0.35rem", flexWrap: "nowrap" } },
+                                        h(
+                                          "span",
+                                          { className: "kpb-hist-bar" },
+                                          h("span", { className: "kpb-hist-bar-fill", style: { width: `${Math.min(100, Math.max(2, c.percent || 0))}%` } })
+                                        ),
+                                        h("span", { style: { fontSize: "0.75rem" } }, `${c.percent || 0}%`),
+                                        c.events_count > 0
+                                          ? h("span", { style: { fontSize: "0.72rem", color: "var(--muted-foreground)" } }, `(${c.events_count} соб.)`)
+                                          : null
+                                      )
+                                    ),
+                                    h(
+                                      "td",
+                                      { style: { textAlign: "right", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" } },
+                                      h("strong", null, `${c.minutes} мин`),
+                                      h("span", { style: { color: "var(--muted-foreground)", marginLeft: "0.3rem", fontSize: "0.75rem" } }, `(${formatHours(c.minutes)})`)
+                                    ),
+                                    h(
+                                      "td",
+                                      { style: { textAlign: "right", whiteSpace: "nowrap" } },
+                                      c.unsynced_count > 0
+                                        ? h("span", { className: "kpb-badge kpb-badge-err" }, `⏳ Не отправлено (${c.unsynced_count})`)
+                                        : c.has_pending && c.synced_minutes === 0
+                                          ? h("span", { className: "kpb-badge kpb-badge-info" }, "● Прогноз")
+                                          : c.has_pending
+                                            ? h("span", { className: "kpb-badge kpb-badge-ok" }, `✓ ${formatHours(c.synced_minutes)} + ●`)
+                                            : h("span", { className: "kpb-badge kpb-badge-ok" }, "✓ В Благоросте")
+                                    )
+                                  )
+                                )
+                              )
+                            ),
+                        // Detailed shifts / entries for this day
+                        isExpanded
+                          ? (day.entries || []).map((entry) =>
+                              h(
+                                "div",
+                                { key: entry.id, className: "kpb-hist-shift" },
+                                h(
+                                  "div",
+                                  { className: "kpb-row", style: { justifyContent: "space-between", fontSize: "0.78rem" } },
+                                  h(
+                                    "div",
+                                    { className: "kpb-row", style: { gap: "0.4rem" } },
+                                    h("span", { className: "kpb-badge " + (entry.active ? "kpb-badge-info" : "") }, entryKindLabel(entry)),
+                                    h("strong", { style: { fontVariantNumeric: "tabular-nums" } }, formatShiftRange(entry.started_at, entry.stopped_at, entry.active, tz)),
+                                    entry.note ? h("span", { style: { color: "var(--muted-foreground)" } }, `· ${entry.note}`) : null
+                                  ),
+                                  h(
+                                    "span",
+                                    { style: { fontVariantNumeric: "tabular-nums", color: "var(--muted-foreground)" } },
+                                    entry.active && entry.auto_stop_at
+                                      ? `${formatDurationRU(entry.total_minutes)} · автостоп в ${formatClockTime(entry.auto_stop_at, tz)}`
+                                      : `${formatDurationRU(entry.total_minutes)} (${formatHours(entry.total_minutes)})`
+                                  )
+                                ),
+                                (entry.allocations || []).length === 0
+                                  ? h(
+                                      "div",
+                                      { style: { fontSize: "0.76rem", color: "var(--muted-foreground)" } },
+                                      entry.active
+                                        ? "Активности по компонентам в этой смене пока нет."
+                                        : "Активности по компонентам не было — время не списывалось."
+                                    )
+                                  : h(
+                                      "div",
+                                      { style: { display: "flex", flexDirection: "column", gap: "0.3rem" } },
+                                      (entry.allocations || []).map((a, aIdx) =>
+                                        h(
+                                          "div",
+                                          { key: a.log_id || `${entry.id}-${a.component_blago_id}-${aIdx}`, className: "kpb-hist-shift-alloc" },
+                                          h(
+                                            "div",
+                                            { className: "kpb-row", style: { gap: "0.45rem", minWidth: 0, flex: 1 } },
+                                            renderCompTitle(a.component_blago_id, a.component_title, ""),
+                                            a.blago_issue_id ? h("span", { className: "kpb-badge", style: { fontFamily: "monospace" } }, a.blago_issue_id) : null,
+                                            a.events_count > 0
+                                              ? h("span", { style: { fontSize: "0.72rem", color: "var(--muted-foreground)" } }, `${a.events_count} соб. · ${a.percent || 0}%`)
+                                              : null
+                                          ),
+                                          h(
+                                            "div",
+                                            { className: "kpb-row", style: { gap: "0.5rem", flexWrap: "nowrap", fontVariantNumeric: "tabular-nums" } },
+                                            h("strong", null, `${a.minutes} мин`),
+                                            h("span", { style: { color: "var(--muted-foreground)", fontSize: "0.74rem" } }, `(${formatHours(a.minutes)})`),
+                                            renderSyncBadge(a)
+                                          )
+                                        )
+                                      )
+                                    )
+                              )
+                            )
+                          : null
+                      );
+                    })
+              )
+        );
+      }
+
       function MasterScheduleModal() {
         const snap = useMasterTimerState();
         const isOpen = !!snap.scheduleModalOpen;
+        const modalTab = snap.scheduleModalTab || "schedule";
         const activeTimer = snap.activeTimer;
         const [draft, setDraft] = useState(() => makeDefaultSchedule(detectBrowserTimezone()));
         const [maxHoursInput, setMaxHoursInput] = useState("8");
@@ -1453,155 +2378,192 @@
             : "График настроен (автозапуск выключен)";
         }
 
+        const isHistoryTab = modalTab === "history";
+
         return h(
           "div",
           { className: "kpb-modal-backdrop", onClick: () => timerStore.closeScheduleModal() },
           h(
-            "form",
+            "div",
             {
               className: "kpb-modal",
-              style: { maxWidth: "560px" },
+              style: { maxWidth: isHistoryTab ? "800px" : "560px" },
               onClick: (e) => e.stopPropagation(),
-              onSubmit: handleSave,
             },
             h(
               "div",
               { className: "kpb-row", style: { justifyContent: "space-between" } },
-              h("h3", { style: { margin: 0, fontSize: "1rem" } }, "Рабочий график Мастера"),
+              h("h3", { style: { margin: 0, fontSize: "1rem" } }, "Учёт времени Мастера"),
               h("button", { type: "button", className: "kpb-btn kpb-btn-sm", onClick: () => timerStore.closeScheduleModal() }, "✕")
             ),
             h(
               "div",
-              { className: "kpb-sched-banner" },
-              h("span", { style: { fontWeight: 500 } }, statusText),
-              h("span", { style: { color: "var(--muted-foreground)" } }, `Сегодня: ${totalToday} мин (${formatHours(totalToday)})`)
-            ),
-            h(
-              "label",
-              { className: "kpb-row", style: { cursor: "pointer" } },
-              h("input", {
-                type: "checkbox",
-                checked: !!draft.enabled,
-                onChange: (e) => {
-                  setDirty(true);
-                  setDraft((prev) => Object.assign({}, prev, { enabled: e.target.checked }));
-                },
-              }),
-              h("span", { style: { fontWeight: 500 } }, "Автоматически включать и выключать смену по расписанию")
-            ),
-            h(
-              "div",
-              { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.65rem" } },
+              { className: "kpb-modal-tabs" },
               h(
-                "label",
-                { style: { display: "flex", flexDirection: "column", gap: "0.25rem" } },
-                h("span", { style: { fontSize: "0.75rem", color: "var(--muted-foreground)" } }, "Лимит часов в день (0 = по окну)"),
-                h("input", {
-                  className: "kpb-input",
-                  type: "number",
-                  min: 0,
-                  max: 24,
-                  step: 0.5,
-                  value: maxHoursInput,
-                  onChange: (e) => {
-                    setDirty(true);
-                    setMaxHoursInput(e.target.value);
-                  },
-                })
+                "button",
+                {
+                  type: "button",
+                  className: "kpb-modal-tab" + (isHistoryTab ? " active" : ""),
+                  onClick: () => timerStore.setScheduleModalTab("history"),
+                },
+                "📊 История распределения"
               ),
               h(
-                "label",
-                { style: { display: "flex", flexDirection: "column", gap: "0.25rem" } },
-                h("span", { style: { fontSize: "0.75rem", color: "var(--muted-foreground)" } }, "Часовой пояс"),
-                h(
-                  "select",
+                "button",
+                {
+                  type: "button",
+                  className: "kpb-modal-tab" + (!isHistoryTab ? " active" : ""),
+                  onClick: () => timerStore.setScheduleModalTab("schedule"),
+                },
+                "📅 Рабочий график"
+              )
+            ),
+            isHistoryTab
+              ? h(MasterTimeHistoryView, {
+                  compact: true,
+                  initialComponentId: snap.historyComponentFilter || "",
+                  onSelectComponent: (cid) => timerStore.openComponentPage(cid),
+                  onOpenFullPage: (cid) => timerStore.openFullHistoryPage(cid),
+                })
+              : h(
+                  "form",
                   {
-                    className: "kpb-select",
-                    value: draft.timezone,
-                    onChange: (e) => {
-                      setDirty(true);
-                      setDraft((prev) => Object.assign({}, prev, { timezone: e.target.value }));
-                    },
+                    style: { display: "flex", flexDirection: "column", gap: "0.85rem" },
+                    onSubmit: handleSave,
                   },
-                  tzOptions.map((item) => h("option", { key: item, value: item }, item))
-                )
-              )
-            ),
-            h(
-              "div",
-              { className: "kpb-row", style: { justifyContent: "space-between" } },
-              h("span", { style: { fontSize: "0.75rem", color: "var(--muted-foreground)" } }, "Календарь по дням недели"),
-              h(
-                "div",
-                { className: "kpb-row", style: { gap: "0.3rem" } },
-                h("button", { type: "button", className: "kpb-btn kpb-btn-sm", onClick: () => applyPreset(["mon", "tue", "wed", "thu", "fri"], "09:00", "18:00", 8) }, "Пн–Пт 9–18"),
-                h("button", { type: "button", className: "kpb-btn kpb-btn-sm", onClick: () => applyPreset(["mon", "tue", "wed", "thu", "fri"], "10:00", "19:00", 8) }, "Пн–Пт 10–19"),
-                h("button", { type: "button", className: "kpb-btn kpb-btn-sm", onClick: () => applyPreset(["mon", "tue", "wed", "thu", "fri", "sat", "sun"], "09:00", "18:00", 8) }, "Все дни")
-              )
-            ),
-            h(
-              "div",
-              { className: "kpb-sched-list" },
-              WEEKDAYS.map((w) => {
-                const day = (draft.days && draft.days[w.key]) || { enabled: false, start: "09:00", end: "18:00" };
-                return h(
-                  "div",
-                  { key: w.key, className: "kpb-sched-day" + (day.enabled ? "" : " off") },
+                  h(
+                    "div",
+                    { className: "kpb-sched-banner" },
+                    h("span", { style: { fontWeight: 500 } }, statusText),
+                    h("span", { style: { color: "var(--muted-foreground)" } }, `Сегодня: ${totalToday} мин (${formatHours(totalToday)})`)
+                  ),
                   h(
                     "label",
-                    { className: "kpb-row", style: { cursor: "pointer", gap: "0.35rem", flexWrap: "nowrap" } },
+                    { className: "kpb-row", style: { cursor: "pointer" } },
                     h("input", {
                       type: "checkbox",
-                      checked: !!day.enabled,
-                      onChange: (e) => updateDay(w.key, { enabled: e.target.checked }),
+                      checked: !!draft.enabled,
+                      onChange: (e) => {
+                        setDirty(true);
+                        setDraft((prev) => Object.assign({}, prev, { enabled: e.target.checked }));
+                      },
                     }),
-                    h("strong", null, w.label)
+                    h("span", { style: { fontWeight: 500 } }, "Автоматически включать и выключать смену по расписанию")
                   ),
-                  h("input", {
-                    className: "kpb-input",
-                    type: "time",
-                    disabled: !day.enabled,
-                    value: day.start || "09:00",
-                    onChange: (e) => updateDay(w.key, { start: e.target.value }),
-                  }),
-                  h("span", { style: { color: "var(--muted-foreground)", textAlign: "center" } }, "—"),
-                  h("input", {
-                    className: "kpb-input",
-                    type: "time",
-                    disabled: !day.enabled,
-                    value: day.end || "18:00",
-                    onChange: (e) => updateDay(w.key, { end: e.target.value }),
-                  }),
-                  h("span", { style: { textAlign: "right", fontSize: "0.72rem", color: "var(--muted-foreground)", fontVariantNumeric: "tabular-nums" } }, calcDayDurationLabel(day))
-                );
-              })
-            ),
-            h(
-              "div",
-              { style: { fontSize: "0.72rem", color: "var(--muted-foreground)", lineHeight: 1.4 } },
-              "Если день не рабочий или вы отошли от графика — нажмите «Пауза». Смена зафиксирует отработанные минуты и снова запустится сама в следующее рабочее окно."
-            ),
-            errMsg ? h("div", { style: { color: "#ef4444", fontSize: "0.8rem" } }, errMsg) : null,
-            h(
-              "div",
-              { className: "kpb-row", style: { justifyContent: "space-between", marginTop: "0.2rem" } },
-              h(
-                "div",
-                { className: "kpb-row" },
-                activeTimer && activeTimer.schedule_configured && (shift || (savedAutoEnabled && activeTimer.in_work_window && !isPaused))
-                  ? h("button", { type: "button", className: "kpb-btn", disabled: saving, onClick: handleQuickPause }, shift && !savedAutoEnabled ? "■ Остановить смену" : "⏸ Пауза на сегодня")
-                  : null,
-                activeTimer && activeTimer.schedule_configured && isPaused
-                  ? h("button", { type: "button", className: "kpb-btn", disabled: saving, onClick: handleQuickResume }, "▶ Снять паузу")
-                  : null
-              ),
-              h(
-                "div",
-                { className: "kpb-row" },
-                h("button", { type: "button", className: "kpb-btn", onClick: () => timerStore.closeScheduleModal() }, "Отмена"),
-                h("button", { type: "submit", className: "kpb-btn kpb-btn-primary", disabled: saving }, saving ? "Сохранение..." : "Сохранить график")
-              )
-            )
+                  h(
+                    "div",
+                    { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.65rem" } },
+                    h(
+                      "label",
+                      { style: { display: "flex", flexDirection: "column", gap: "0.25rem" } },
+                      h("span", { style: { fontSize: "0.75rem", color: "var(--muted-foreground)" } }, "Лимит часов в день (0 = по окну)"),
+                      h("input", {
+                        className: "kpb-input",
+                        type: "number",
+                        min: 0,
+                        max: 24,
+                        step: 0.5,
+                        value: maxHoursInput,
+                        onChange: (e) => {
+                          setDirty(true);
+                          setMaxHoursInput(e.target.value);
+                        },
+                      })
+                    ),
+                    h(
+                      "label",
+                      { style: { display: "flex", flexDirection: "column", gap: "0.25rem" } },
+                      h("span", { style: { fontSize: "0.75rem", color: "var(--muted-foreground)" } }, "Часовой пояс"),
+                      h(
+                        "select",
+                        {
+                          className: "kpb-select",
+                          value: draft.timezone,
+                          onChange: (e) => {
+                            setDirty(true);
+                            setDraft((prev) => Object.assign({}, prev, { timezone: e.target.value }));
+                          },
+                        },
+                        tzOptions.map((item) => h("option", { key: item, value: item }, item))
+                      )
+                    )
+                  ),
+                  h(
+                    "div",
+                    { className: "kpb-row", style: { justifyContent: "space-between" } },
+                    h("span", { style: { fontSize: "0.75rem", color: "var(--muted-foreground)" } }, "Календарь по дням недели"),
+                    h(
+                      "div",
+                      { className: "kpb-row", style: { gap: "0.3rem" } },
+                      h("button", { type: "button", className: "kpb-btn kpb-btn-sm", onClick: () => applyPreset(["mon", "tue", "wed", "thu", "fri"], "09:00", "18:00", 8) }, "Пн–Пт 9–18"),
+                      h("button", { type: "button", className: "kpb-btn kpb-btn-sm", onClick: () => applyPreset(["mon", "tue", "wed", "thu", "fri"], "10:00", "19:00", 8) }, "Пн–Пт 10–19"),
+                      h("button", { type: "button", className: "kpb-btn kpb-btn-sm", onClick: () => applyPreset(["mon", "tue", "wed", "thu", "fri", "sat", "sun"], "09:00", "18:00", 8) }, "Все дни")
+                    )
+                  ),
+                  h(
+                    "div",
+                    { className: "kpb-sched-list" },
+                    WEEKDAYS.map((w) => {
+                      const day = (draft.days && draft.days[w.key]) || { enabled: false, start: "09:00", end: "18:00" };
+                      return h(
+                        "div",
+                        { key: w.key, className: "kpb-sched-day" + (day.enabled ? "" : " off") },
+                        h(
+                          "label",
+                          { className: "kpb-row", style: { cursor: "pointer", gap: "0.35rem", flexWrap: "nowrap" } },
+                          h("input", {
+                            type: "checkbox",
+                            checked: !!day.enabled,
+                            onChange: (e) => updateDay(w.key, { enabled: e.target.checked }),
+                          }),
+                          h("strong", null, w.label)
+                        ),
+                        h("input", {
+                          className: "kpb-input",
+                          type: "time",
+                          disabled: !day.enabled,
+                          value: day.start || "09:00",
+                          onChange: (e) => updateDay(w.key, { start: e.target.value }),
+                        }),
+                        h("span", { style: { color: "var(--muted-foreground)", textAlign: "center" } }, "—"),
+                        h("input", {
+                          className: "kpb-input",
+                          type: "time",
+                          disabled: !day.enabled,
+                          value: day.end || "18:00",
+                          onChange: (e) => updateDay(w.key, { end: e.target.value }),
+                        }),
+                        h("span", { style: { textAlign: "right", fontSize: "0.72rem", color: "var(--muted-foreground)", fontVariantNumeric: "tabular-nums" } }, calcDayDurationLabel(day))
+                      );
+                    })
+                  ),
+                  h(
+                    "div",
+                    { style: { fontSize: "0.72rem", color: "var(--muted-foreground)", lineHeight: 1.4 } },
+                    "Если день не рабочий или вы отошли от графика — нажмите «Пауза». Смена зафиксирует отработанные минуты и снова запустится сама в следующее рабочее окно."
+                  ),
+                  errMsg ? h("div", { style: { color: "#ef4444", fontSize: "0.8rem" } }, errMsg) : null,
+                  h(
+                    "div",
+                    { className: "kpb-row", style: { justifyContent: "space-between", marginTop: "0.2rem" } },
+                    h(
+                      "div",
+                      { className: "kpb-row" },
+                      activeTimer && activeTimer.schedule_configured && (shift || (savedAutoEnabled && activeTimer.in_work_window && !isPaused))
+                        ? h("button", { type: "button", className: "kpb-btn", disabled: saving, onClick: handleQuickPause }, shift && !savedAutoEnabled ? "■ Остановить смену" : "⏸ Пауза на сегодня")
+                        : null,
+                      activeTimer && activeTimer.schedule_configured && isPaused
+                        ? h("button", { type: "button", className: "kpb-btn", disabled: saving, onClick: handleQuickResume }, "▶ Снять паузу")
+                        : null
+                    ),
+                    h(
+                      "div",
+                      { className: "kpb-row" },
+                      h("button", { type: "button", className: "kpb-btn", onClick: () => timerStore.closeScheduleModal() }, "Отмена"),
+                      h("button", { type: "submit", className: "kpb-btn kpb-btn-primary", disabled: saving }, saving ? "Сохранение..." : "Сохранить график")
+                    )
+                  )
+                )
           )
         );
       }
@@ -1631,17 +2593,34 @@
         );
       }
 
-      function BlagoPage() {
+      function BlagoPage(props) {
+        const defaultViewMode = (props && props.defaultViewMode) || "component";
+        const timerSnap = useMasterTimerState();
         const [me, setMe] = useState(null);
         const [loading, setLoading] = useState(true);
         const [projects, setProjects] = useState([]);
         const [catalog, setCatalog] = useState({ workflows: [], repositories: [] });
         const [search, setSearch] = useState("");
         const [sidebarOpen, setSidebarOpen] = useState(true);
+        const [viewMode, setViewMode] = useState(defaultViewMode); // component | time_history
+        const [historyInitCompId, setHistoryInitCompId] = useState("");
         const [selectedCompId, setSelectedCompId] = useState("");
         const [compData, setCompData] = useState(null);
         const [compLoading, setCompLoading] = useState(false);
         const [tab, setTab] = useState("issues"); // issues | artifacts | context
+
+        useEffect(() => {
+          const pending = timerSnap && timerSnap.pendingBlagoView;
+          if (!pending) return;
+          timerStore.consumePendingBlagoView();
+          if (pending.mode === "time_history") {
+            setHistoryInitCompId(pending.componentId || "");
+            setViewMode("time_history");
+          } else if (pending.mode === "component" && pending.componentId) {
+            setViewMode("component");
+            setSelectedCompId(pending.componentId);
+          }
+        }, [timerSnap && timerSnap.pendingBlagoView && timerSnap.pendingBlagoView.seq]);
 
         // Login form
         const [email, setEmail] = useState("");
@@ -2063,13 +3042,18 @@
 
         const masterBadgeEl = (() => {
           const badge = h(
-            "span",
+            "button",
             {
+              type: "button",
               className: "kpb-badge",
-              style: { cursor: "default" },
+              style: { cursor: "pointer", border: "1px solid var(--border)" },
               title: UI.Tooltip
                 ? undefined
-                : `Учтено по компоненту: ${totalMasterMins} мин (${formatHours(totalMasterMins)})`,
+                : `Учтено по компоненту: ${totalMasterMins} мин (${formatHours(totalMasterMins)}). Нажмите, чтобы открыть историю.`,
+              onClick: () => {
+                setHistoryInitCompId(comp ? comp.blago_id : "");
+                setViewMode("time_history");
+              },
             },
             `Мастер: ${totalMasterMins} мин`
           );
@@ -2110,8 +3094,8 @@
               "div",
               { className: "kpb-timer-tip-foot" },
               timeSummary && timeSummary.master_time_issue_id
-                ? `Задача Благороста: ${timeSummary.master_time_issue_id} · ✓ отправлено в Благорост`
-                : "Кнопка «+ Время» добавляет минуты вручную"
+                ? `Задача Благороста: ${timeSummary.master_time_issue_id} · Нажмите, чтобы открыть всю историю`
+                : "Нажмите, чтобы открыть историю распределения"
             )
           );
           return renderTooltip(badge, tip);
@@ -2144,6 +3128,19 @@
                     { className: "kpb-row", style: { justifyContent: "space-between", fontSize: "0.75rem", color: "var(--muted-foreground)" } },
                     h("span", null, `@${me.account.blago_username}`),
                     h("button", { type: "button", className: "kpb-btn kpb-btn-sm", onClick: handleLogout }, "Выйти")
+                  ),
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      className: "kpb-sidebar-nav-btn" + (viewMode === "time_history" ? " active" : ""),
+                      onClick: () => {
+                        setHistoryInitCompId("");
+                        setViewMode("time_history");
+                      },
+                    },
+                    h("span", null, "📊 История времени Мастера"),
+                    h("span", { style: { fontSize: "0.72rem", opacity: 0.8 } }, "→")
                   )
                 ),
                 h(
@@ -2161,8 +3158,11 @@
                               "div",
                               {
                                 key: c.blago_id,
-                                className: "kpb-comp-item" + (selectedCompId === c.blago_id ? " active" : ""),
-                                onClick: () => setSelectedCompId(c.blago_id),
+                                className: "kpb-comp-item" + (viewMode === "component" && selectedCompId === c.blago_id ? " active" : ""),
+                                onClick: () => {
+                                  setViewMode("component");
+                                  setSelectedCompId(c.blago_id);
+                                },
                               },
                               h("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, `#${c.blago_id} ${c.title}`),
                               c.root_task_id ? h("span", { className: "kpb-badge kpb-badge-ok", title: "Связана с задачей BLAGODEV" }, "●") : null
@@ -2176,7 +3176,45 @@
           h(
             "main",
             { className: "kpb-main" },
-            !comp
+            viewMode === "time_history"
+              ? h(
+                  React.Fragment,
+                  null,
+                  h(
+                    "div",
+                    { className: "kpb-topbar" },
+                    h(
+                      "div",
+                      { className: "kpb-row" },
+                      !sidebarOpen ? h("button", { className: "kpb-btn kpb-btn-sm", onClick: () => setSidebarOpen(true) }, "☰ Проекты") : null,
+                      h(
+                        "div",
+                        null,
+                        h("div", { style: { fontSize: "0.75rem", color: "var(--muted-foreground)" } }, "Учёт времени Мастера"),
+                        h("div", { style: { fontWeight: 600, fontSize: "1rem" } }, "История распределения по дням и задачам")
+                      )
+                    ),
+                    h(
+                      "div",
+                      { className: "kpb-row" },
+                      h(MasterTimerControl)
+                    )
+                  ),
+                  h(
+                    "div",
+                    { className: "kpb-body" },
+                    h(MasterTimeHistoryView, {
+                      compact: false,
+                      initialComponentId: historyInitCompId,
+                      onSelectComponent: (cid) => {
+                        setViewMode("component");
+                        setSelectedCompId(cid);
+                      },
+                      onOpenSchedule: () => timerStore.openScheduleModal(),
+                    })
+                  )
+                )
+              : !comp
               ? h(
                   React.Fragment,
                   null,
@@ -2199,7 +3237,19 @@
                     "div",
                     { className: "kpb-body", style: { display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "0.75rem", color: "var(--muted-foreground)" } },
                     !sidebarOpen ? h("button", { className: "kpb-btn", onClick: () => setSidebarOpen(true) }, "Показать дерево проектов") : null,
-                    h("div", null, compLoading ? "Загрузка компонента..." : "Выберите компонент слева, чтобы открыть его задачу, подзадачи, артефакты и контекст.")
+                    h("div", null, compLoading ? "Загрузка компонента..." : "Выберите компонент слева, чтобы открыть его задачу, подзадачи, артефакты и контекст."),
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        className: "kpb-btn",
+                        onClick: () => {
+                          setHistoryInitCompId("");
+                          setViewMode("time_history");
+                        },
+                      },
+                      "📊 Открыть историю распределения времени Мастера"
+                    )
                   )
                 )
               : h(
@@ -2725,6 +3775,10 @@
         );
       }
 
+      function BlagoTimePage() {
+        return h(BlagoPage, { defaultViewMode: "time_history" });
+      }
+
       registry.registerNavItem({
         id: "blago-main",
         label: "Благорост",
@@ -2732,6 +3786,7 @@
         section: "main",
       });
       registry.registerRoute("/blago", BlagoPage);
+      registry.registerRoute("/blago/time", BlagoTimePage);
       registry.registerComponent("main-top-bar", TopBarWidget);
     },
 

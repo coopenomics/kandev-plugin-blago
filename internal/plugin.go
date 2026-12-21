@@ -40,6 +40,9 @@ type BlagoPlugin struct {
 	deletingMu     sync.Mutex
 	deletingIssues map[string]bool
 
+	syncingLogsMu sync.Mutex
+	syncingLogs   map[string]bool
+
 	shiftMu sync.Mutex
 	nowFn   func() time.Time
 
@@ -80,6 +83,7 @@ func NewBlagoPlugin(dataDir string) (*BlagoPlugin, error) {
 		autoTitling:      make(map[string]bool),
 		statusSyncRecent: make(map[string]statusSyncRecord),
 		deletingIssues:   make(map[string]bool),
+		syncingLogs:      make(map[string]bool),
 		stopBg:           make(chan struct{}),
 	}
 	go p.backgroundSyncLoop()
@@ -455,6 +459,12 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 	case "blago.time.resume":
 		return p.handleTimeScheduleOp(ctx, actorID, "resume", req.Body, body)
 
+	case "blago.time.history":
+		return p.handleTimeScheduleOp(ctx, actorID, "history", req.Body, body)
+
+	case "blago.time.retry_sync":
+		return p.handleTimeScheduleOp(ctx, actorID, "retry_sync", req.Body, body)
+
 	default:
 		return jsonError(404, "unknown action: "+req.ActionKey), nil
 	}
@@ -521,6 +531,26 @@ func (p *BlagoPlugin) handleTimeScheduleOp(
 			return jsonError(400, err.Error()), nil
 		}
 		return jsonOK(res), nil
+
+	case "history":
+		days := extractInt(body, "days", 14)
+		compID := strings.TrimSpace(firstString(body, "component_id"))
+		res, err := p.GetMasterTimeHistory(ctx, actorID, days, compID)
+		if err != nil {
+			return jsonError(500, err.Error()), nil
+		}
+		return jsonOK(res), nil
+
+	case "retry_sync":
+		logID := strings.TrimSpace(firstString(body, "log_id"))
+		if logID == "" {
+			return jsonError(400, "укажите log_id"), nil
+		}
+		res, err := p.RetryMasterTimeLogSync(ctx, actorID, logID)
+		if err != nil {
+			return jsonError(400, err.Error()), nil
+		}
+		return jsonOK(map[string]any{"log": res}), nil
 
 	default:
 		return jsonError(400, "unknown time op: "+op), nil

@@ -152,6 +152,7 @@ func setupTestPluginWithFakeBlago(t *testing.T, blagoScript string, initialStatu
 		userIssues:       map[string][]BlagoIssue{"default-user": {{ID: "5E3-13", Status: initialStatus, ComponentID: "79", FilePath: issuePath}}},
 		autoTitling:      make(map[string]bool),
 		statusSyncRecent: make(map[string]statusSyncRecord),
+		syncingLogs:      make(map[string]bool),
 		stopBg:           make(chan struct{}),
 	}
 	t.Cleanup(func() { p.Close() })

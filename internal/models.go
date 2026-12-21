@@ -158,6 +158,85 @@ type ShiftPauseResult struct {
 	Timer      *GlobalActiveTimer `json:"timer"`
 }
 
+type MasterHistoryAllocation struct {
+	LogID            string  `json:"log_id,omitempty"`
+	ComponentBlagoID string  `json:"component_blago_id"`
+	ComponentTitle   string  `json:"component_title,omitempty"`
+	ProjectBlagoID   string  `json:"project_blago_id,omitempty"`
+	ProjectTitle     string  `json:"project_title,omitempty"`
+	BlagoIssueID     string  `json:"blago_issue_id,omitempty"`
+	Minutes          int     `json:"minutes"`
+	Hours            float64 `json:"hours"`
+	EventsCount      int     `json:"events_count,omitempty"`
+	Percent          int     `json:"percent,omitempty"`
+	SyncedToBlago    bool    `json:"synced_to_blago"`
+	Pending          bool    `json:"pending,omitempty"`
+	Note             string  `json:"note,omitempty"`
+}
+
+type MasterHistoryEntry struct {
+	ID               string                    `json:"id"`
+	Kind             string                    `json:"kind"`             // "shift" | "manual" | "component_timer"
+	Source           string                    `json:"source,omitempty"` // "auto" | "manual"
+	StartedAt        string                    `json:"started_at"`
+	StoppedAt        string                    `json:"stopped_at,omitempty"`
+	AutoStopAt       string                    `json:"auto_stop_at,omitempty"`
+	Active           bool                      `json:"active,omitempty"`
+	TotalMinutes     int                       `json:"total_minutes"`
+	AllocatedMinutes int                       `json:"allocated_minutes"`
+	SyncedMinutes    int                       `json:"synced_minutes"`
+	UnsyncedCount    int                       `json:"unsynced_count"`
+	Note             string                    `json:"note,omitempty"`
+	Allocations      []MasterHistoryAllocation `json:"allocations"`
+}
+
+type MasterHistoryComponentSummary struct {
+	ComponentBlagoID string  `json:"component_blago_id"`
+	ComponentTitle   string  `json:"component_title,omitempty"`
+	ProjectBlagoID   string  `json:"project_blago_id,omitempty"`
+	ProjectTitle     string  `json:"project_title,omitempty"`
+	BlagoIssueID     string  `json:"blago_issue_id,omitempty"`
+	Minutes          int     `json:"minutes"`
+	Hours            float64 `json:"hours"`
+	Percent          int     `json:"percent"`
+	EventsCount      int     `json:"events_count,omitempty"`
+	SyncedMinutes    int     `json:"synced_minutes"`
+	UnsyncedCount    int     `json:"unsynced_count"`
+	HasPending       bool    `json:"has_pending,omitempty"`
+}
+
+type MasterTimeHistoryDay struct {
+	Date              string                          `json:"date"`
+	TotalShiftMinutes int                             `json:"total_shift_minutes"`
+	AllocatedMinutes  int                             `json:"allocated_minutes"`
+	SyncedMinutes     int                             `json:"synced_minutes"`
+	UnsyncedCount     int                             `json:"unsynced_count"`
+	ShiftsCount       int                             `json:"shifts_count"`
+	ManualCount       int                             `json:"manual_count"`
+	HasActiveShift    bool                            `json:"has_active_shift,omitempty"`
+	Components        []MasterHistoryComponentSummary `json:"components"`
+	Entries           []MasterHistoryEntry            `json:"entries"`
+}
+
+type MasterTimeHistorySummary struct {
+	TotalDays        int                             `json:"total_days"`
+	TotalShifts      int                             `json:"total_shifts"`
+	TotalManual      int                             `json:"total_manual"`
+	TotalMinutes     int                             `json:"total_minutes"`
+	AllocatedMinutes int                             `json:"allocated_minutes"`
+	SyncedMinutes    int                             `json:"synced_minutes"`
+	UnsyncedCount    int                             `json:"unsynced_count"`
+	ByComponent      []MasterHistoryComponentSummary `json:"by_component"`
+}
+
+type MasterTimeHistory struct {
+	Timezone  string                   `json:"timezone"`
+	TodayDate string                   `json:"today_date"`
+	DaysLimit int                      `json:"days_limit"`
+	Summary   MasterTimeHistorySummary `json:"summary"`
+	Days      []MasterTimeHistoryDay   `json:"days"`
+}
+
 type ChatMessageFile struct {
 	Date    string `json:"date"`
 	File    string `json:"file"`
