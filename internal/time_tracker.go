@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -446,16 +447,459 @@ func (p *BlagoPlugin) LogManualMasterTime(ctx context.Context, userID, component
 	return p.GetMasterTimeSummary(ctx, componentID)
 }
 
+func minutesToFactHours(minutes int) float64 {
+	if minutes <= 0 {
+		return 0
+	}
+	hrs := math.Round((float64(minutes)/60.0)*100) / 100
+	if hrs <= 0 {
+		return 0.02
+	}
+	return hrs
+}
+
+func (p *BlagoPlugin) GetMasterTimeHistory(ctx context.Context, userID string, days int, componentID string) (*MasterTimeHistory, error) {
+	now := p.nowUTC()
+	if userID != "" {
+		p.ReconcileUserSchedule(ctx, userID, now)
+	}
+
+	sched, _ := p.store.GetMasterSchedule(ctx, userID)
+	loc := loadScheduleLocation(sched)
+	tzName := loc.String()
+	if sched != nil && strings.TrimSpace(sched.Timezone) != "" {
+		tzName = sched.Timezone
+	}
+	localNow := now.In(loc)
+	todayDate := localNow.Format("2006-01-02")
+
+	if days < 0 {
+		days = 0
+	}
+	sinceRFC3339 := ""
+	if days > 0 {
+		y, m, d := localNow.Date()
+		sinceRFC3339 = time.Date(y, m, d-(days-1), 0, 0, 0, 0, loc).UTC().Format(time.RFC3339)
+	}
+
+	shifts, err := p.store.ListShiftsByUser(ctx, userID, sinceRFC3339, 500)
+	if err != nil {
+		return nil, err
+	}
+	logs, err := p.store.ListMasterTimeLogsByUser(ctx, userID, sinceRFC3339, 2000)
+	if err != nil {
+		return nil, err
+	}
+
+	shiftIDs := make([]string, 0, len(shifts))
+	for _, sh := range shifts {
+		shiftIDs = append(shiftIDs, sh.ID)
+	}
+	actsByShift, err := p.store.ListShiftActivitiesForShifts(ctx, shiftIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	compMap := make(map[string]Component)
+	if comps, cerr := p.store.ListComponents(ctx, ""); cerr == nil {
+		for _, c := range comps {
+			compMap[c.BlagoID] = c
+		}
+	}
+	projMap := make(map[string]Project)
+	if projs, perr := p.store.ListProjects(ctx, false); perr == nil {
+		for _, pr := range projs {
+			projMap[pr.BlagoID] = pr
+		}
+	}
+
+	enrichAlloc := func(a *MasterHistoryAllocation) {
+		if comp, ok := compMap[a.ComponentBlagoID]; ok {
+			a.ComponentTitle = comp.Title
+			a.ProjectBlagoID = comp.ProjectBlagoID
+			if a.BlagoIssueID == "" {
+				a.BlagoIssueID = comp.MasterTimeIssueID
+			}
+			if pr, okP := projMap[comp.ProjectBlagoID]; okP {
+				a.ProjectTitle = pr.Title
+			}
+		}
+		a.Hours = minutesToFactHours(a.Minutes)
+	}
+
+	// Group master_time_logs by started_at so shift allocations attach cleanly
+	logsByStart := make(map[string][]MasterTimeLog)
+	for _, l := range logs {
+		logsByStart[l.StartedAt] = append(logsByStart[l.StartedAt], l)
+	}
+	consumedLogIDs := make(map[string]bool)
+
+	entries := make([]MasterHistoryEntry, 0, len(shifts)+len(logs))
+
+	for _, sh := range shifts {
+		acts := actsByShift[sh.ID]
+		eventsByComp := make(map[string]int, len(acts))
+		totalEvents := 0
+		for _, act := range acts {
+			eventsByComp[act.ComponentBlagoID] = act.EventsCount
+			if act.EventsCount > 0 {
+				totalEvents += act.EventsCount
+			}
+		}
+
+		entry := MasterHistoryEntry{
+			ID:          sh.ID,
+			Kind:        "shift",
+			Source:      sh.Source,
+			StartedAt:   sh.StartedAt,
+			StoppedAt:   sh.StoppedAt,
+			AutoStopAt:  sh.AutoStopAt,
+			Note:        sh.Note,
+			Allocations: make([]MasterHistoryAllocation, 0),
+		}
+
+		if sh.StoppedAt == "" {
+			entry.Active = true
+			capAt := now
+			if sh.AutoStopAt != "" {
+				if parsed, perr := time.Parse(time.RFC3339, sh.AutoStopAt); perr == nil && parsed.Before(capAt) {
+					capAt = parsed.UTC()
+				}
+			}
+			elapsed := elapsedShiftMinutes(sh.StartedAt, capAt)
+			entry.TotalMinutes = elapsed
+
+			actsCopy := make([]ShiftActivityItem, len(acts))
+			copy(actsCopy, acts)
+			allocateShiftMinutes(elapsed, actsCopy)
+			effTotalEvents := totalEvents
+			if effTotalEvents == 0 && len(actsCopy) > 0 {
+				effTotalEvents = len(actsCopy)
+			}
+			for _, a := range actsCopy {
+				ev := a.EventsCount
+				if ev <= 0 && effTotalEvents > 0 {
+					ev = 1
+				}
+				pct := 0
+				if effTotalEvents > 0 {
+					pct = int(math.Round(float64(ev) * 100.0 / float64(effTotalEvents)))
+				}
+				alloc := MasterHistoryAllocation{
+					ComponentBlagoID: a.ComponentBlagoID,
+					Minutes:          a.Minutes,
+					EventsCount:      a.EventsCount,
+					Percent:          pct,
+					SyncedToBlago:    false,
+					Pending:          true,
+				}
+				enrichAlloc(&alloc)
+				entry.Allocations = append(entry.Allocations, alloc)
+			}
+		} else {
+			entry.TotalMinutes = sh.TotalMinutes
+			matchedLogs := logsByStart[sh.StartedAt]
+			for _, l := range matchedLogs {
+				consumedLogIDs[l.ID] = true
+				ev := eventsByComp[l.ComponentBlagoID]
+				alloc := MasterHistoryAllocation{
+					LogID:            l.ID,
+					ComponentBlagoID: l.ComponentBlagoID,
+					BlagoIssueID:     l.BlagoIssueID,
+					Minutes:          l.Minutes,
+					EventsCount:      ev,
+					SyncedToBlago:    l.SyncedToBlago,
+					Note:             l.Note,
+				}
+				enrichAlloc(&alloc)
+				entry.Allocations = append(entry.Allocations, alloc)
+			}
+			// Compute percentages for finished shift allocations
+			sumAlloc := 0
+			for _, a := range entry.Allocations {
+				sumAlloc += a.Minutes
+			}
+			for i := range entry.Allocations {
+				if totalEvents > 0 && entry.Allocations[i].EventsCount > 0 {
+					entry.Allocations[i].Percent = int(math.Round(float64(entry.Allocations[i].EventsCount) * 100.0 / float64(totalEvents)))
+				} else if sumAlloc > 0 {
+					entry.Allocations[i].Percent = int(math.Round(float64(entry.Allocations[i].Minutes) * 100.0 / float64(sumAlloc)))
+				}
+			}
+		}
+
+		if componentID != "" {
+			filtered := make([]MasterHistoryAllocation, 0, len(entry.Allocations))
+			for _, a := range entry.Allocations {
+				if a.ComponentBlagoID == componentID {
+					filtered = append(filtered, a)
+				}
+			}
+			if len(filtered) == 0 {
+				continue
+			}
+			entry.Allocations = filtered
+		}
+
+		sort.Slice(entry.Allocations, func(i, j int) bool {
+			if entry.Allocations[i].Minutes != entry.Allocations[j].Minutes {
+				return entry.Allocations[i].Minutes > entry.Allocations[j].Minutes
+			}
+			return entry.Allocations[i].ComponentBlagoID < entry.Allocations[j].ComponentBlagoID
+		})
+		for _, a := range entry.Allocations {
+			entry.AllocatedMinutes += a.Minutes
+			if a.SyncedToBlago {
+				entry.SyncedMinutes += a.Minutes
+			} else if !a.Pending && a.Minutes > 0 {
+				entry.UnsyncedCount++
+			}
+		}
+		entries = append(entries, entry)
+	}
+
+	// Remaining standalone master_time_logs (manual entries and component-specific timers)
+	for _, l := range logs {
+		if consumedLogIDs[l.ID] {
+			continue
+		}
+		if componentID != "" && l.ComponentBlagoID != componentID {
+			continue
+		}
+		kind := "component_timer"
+		if l.StoppedAt != "" && l.StartedAt == l.StoppedAt {
+			kind = "manual"
+		}
+		active := l.StoppedAt == ""
+		mins := l.Minutes
+		if active {
+			mins = elapsedShiftMinutes(l.StartedAt, now)
+		}
+		alloc := MasterHistoryAllocation{
+			LogID:            l.ID,
+			ComponentBlagoID: l.ComponentBlagoID,
+			BlagoIssueID:     l.BlagoIssueID,
+			Minutes:          mins,
+			Percent:          100,
+			SyncedToBlago:    l.SyncedToBlago,
+			Pending:          active,
+			Note:             l.Note,
+		}
+		enrichAlloc(&alloc)
+		entry := MasterHistoryEntry{
+			ID:               l.ID,
+			Kind:             kind,
+			Source:           "manual",
+			StartedAt:        l.StartedAt,
+			StoppedAt:        l.StoppedAt,
+			Active:           active,
+			TotalMinutes:     mins,
+			AllocatedMinutes: mins,
+			Note:             l.Note,
+			Allocations:      []MasterHistoryAllocation{alloc},
+		}
+		if l.SyncedToBlago {
+			entry.SyncedMinutes = mins
+		} else if !active && mins > 0 {
+			entry.UnsyncedCount = 1
+		}
+		entries = append(entries, entry)
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].StartedAt != entries[j].StartedAt {
+			return entries[i].StartedAt > entries[j].StartedAt
+		}
+		return entries[i].ID > entries[j].ID
+	})
+
+	// Group entries by master's local date
+	type dayAccum struct {
+		day   MasterTimeHistoryDay
+		comps map[string]*MasterHistoryComponentSummary
+	}
+	dayMap := make(map[string]*dayAccum)
+	overallComps := make(map[string]*MasterHistoryComponentSummary)
+	summary := MasterTimeHistorySummary{
+		ByComponent: make([]MasterHistoryComponentSummary, 0),
+	}
+
+	addCompAgg := func(m map[string]*MasterHistoryComponentSummary, a MasterHistoryAllocation) {
+		agg, ok := m[a.ComponentBlagoID]
+		if !ok {
+			agg = &MasterHistoryComponentSummary{
+				ComponentBlagoID: a.ComponentBlagoID,
+				ComponentTitle:   a.ComponentTitle,
+				ProjectBlagoID:   a.ProjectBlagoID,
+				ProjectTitle:     a.ProjectTitle,
+				BlagoIssueID:     a.BlagoIssueID,
+			}
+			m[a.ComponentBlagoID] = agg
+		}
+		if agg.BlagoIssueID == "" && a.BlagoIssueID != "" {
+			agg.BlagoIssueID = a.BlagoIssueID
+		}
+		agg.Minutes += a.Minutes
+		agg.EventsCount += a.EventsCount
+		if a.SyncedToBlago {
+			agg.SyncedMinutes += a.Minutes
+		} else if !a.Pending && a.Minutes > 0 {
+			agg.UnsyncedCount++
+		}
+		if a.Pending {
+			agg.HasPending = true
+		}
+	}
+
+	finalizeCompAgg := func(m map[string]*MasterHistoryComponentSummary, totalAllocated int) []MasterHistoryComponentSummary {
+		out := make([]MasterHistoryComponentSummary, 0, len(m))
+		for _, agg := range m {
+			agg.Hours = minutesToFactHours(agg.Minutes)
+			if totalAllocated > 0 {
+				agg.Percent = int(math.Round(float64(agg.Minutes) * 100.0 / float64(totalAllocated)))
+			}
+			out = append(out, *agg)
+		}
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].Minutes != out[j].Minutes {
+				return out[i].Minutes > out[j].Minutes
+			}
+			return out[i].ComponentBlagoID < out[j].ComponentBlagoID
+		})
+		return out
+	}
+
+	for _, entry := range entries {
+		dateKey := todayDate
+		if parsed, perr := time.Parse(time.RFC3339, entry.StartedAt); perr == nil {
+			dateKey = parsed.In(loc).Format("2006-01-02")
+		}
+		acc, ok := dayMap[dateKey]
+		if !ok {
+			acc = &dayAccum{
+				day: MasterTimeHistoryDay{
+					Date:    dateKey,
+					Entries: make([]MasterHistoryEntry, 0),
+				},
+				comps: make(map[string]*MasterHistoryComponentSummary),
+			}
+			dayMap[dateKey] = acc
+		}
+		acc.day.Entries = append(acc.day.Entries, entry)
+		acc.day.TotalShiftMinutes += entry.TotalMinutes
+		acc.day.AllocatedMinutes += entry.AllocatedMinutes
+		acc.day.SyncedMinutes += entry.SyncedMinutes
+		acc.day.UnsyncedCount += entry.UnsyncedCount
+		if entry.Kind == "shift" {
+			acc.day.ShiftsCount++
+			summary.TotalShifts++
+		} else {
+			acc.day.ManualCount++
+			summary.TotalManual++
+		}
+		if entry.Active {
+			acc.day.HasActiveShift = true
+		}
+		summary.TotalMinutes += entry.TotalMinutes
+		summary.AllocatedMinutes += entry.AllocatedMinutes
+		summary.SyncedMinutes += entry.SyncedMinutes
+		summary.UnsyncedCount += entry.UnsyncedCount
+
+		for _, a := range entry.Allocations {
+			addCompAgg(acc.comps, a)
+			addCompAgg(overallComps, a)
+		}
+	}
+
+	daysList := make([]MasterTimeHistoryDay, 0, len(dayMap))
+	for _, acc := range dayMap {
+		acc.day.Components = finalizeCompAgg(acc.comps, acc.day.AllocatedMinutes)
+		daysList = append(daysList, acc.day)
+	}
+	sort.Slice(daysList, func(i, j int) bool {
+		return daysList[i].Date > daysList[j].Date
+	})
+	summary.TotalDays = len(daysList)
+	summary.ByComponent = finalizeCompAgg(overallComps, summary.AllocatedMinutes)
+
+	return &MasterTimeHistory{
+		Timezone:  tzName,
+		TodayDate: todayDate,
+		DaysLimit: days,
+		Summary:   summary,
+		Days:      daysList,
+	}, nil
+}
+
+func (p *BlagoPlugin) RetryMasterTimeLogSync(ctx context.Context, userID, logID string) (*MasterTimeLog, error) {
+	entry, err := p.store.GetMasterTimeLogByID(ctx, logID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, errors.New("запись учёта времени не найдена")
+		}
+		return nil, err
+	}
+	if entry.UserID != "" && userID != "" && entry.UserID != userID {
+		return nil, ErrAccessDenied
+	}
+	if entry.StoppedAt == "" {
+		return nil, errors.New("нельзя отправить незавершённую запись")
+	}
+	if entry.Minutes <= 0 {
+		return nil, errors.New("запись с нулевой длительностью не требует отправки")
+	}
+	if entry.SyncedToBlago {
+		return entry, nil
+	}
+	syncUser := userID
+	if syncUser == "" {
+		syncUser = entry.UserID
+	}
+	if err := p.pushMasterTimeSync(ctx, syncUser, entry.ComponentBlagoID, entry.ID, entry.Minutes, entry.Note); err != nil {
+		return nil, err
+	}
+	return p.store.GetMasterTimeLogByID(ctx, logID)
+}
+
 func (p *BlagoPlugin) pushMasterTimeAsync(userID, componentID, logID string, minutes int, note string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+	if err := p.pushMasterTimeSync(ctx, userID, componentID, logID, minutes, note); err != nil {
+		log.Printf("[blago-plugin] pushMasterTimeAsync(%s): %v", componentID, err)
+	}
+}
+
+func (p *BlagoPlugin) pushMasterTimeSync(ctx context.Context, userID, componentID, logID string, minutes int, note string) error {
+	p.syncingLogsMu.Lock()
+	if p.syncingLogs == nil {
+		p.syncingLogs = make(map[string]bool)
+	}
+	if p.syncingLogs[logID] {
+		p.syncingLogsMu.Unlock()
+		return errors.New("отправка этой записи уже выполняется")
+	}
+	p.syncingLogs[logID] = true
+	p.syncingLogsMu.Unlock()
+	defer func() {
+		p.syncingLogsMu.Lock()
+		delete(p.syncingLogs, logID)
+		p.syncingLogsMu.Unlock()
+	}()
+
+	if existing, gerr := p.store.GetMasterTimeLogByID(ctx, logID); gerr == nil && existing != nil && existing.SyncedToBlago {
+		return nil
+	}
+
 	tr, acct, err := p.getUserTransport(userID)
-	if err != nil || acct == nil {
-		return
+	if err != nil {
+		return err
+	}
+	if acct == nil {
+		return errors.New("аккаунт Благороста не подключён")
 	}
 	comp, err := p.store.GetComponent(ctx, componentID)
 	if err != nil || comp == nil {
-		return
+		return fmt.Errorf("компонент #%s не найден", componentID)
 	}
 	issueID := issueIDTokenRE.FindString(comp.MasterTimeIssueID)
 	if issueID == "" {
@@ -472,20 +916,18 @@ func (p *BlagoPlugin) pushMasterTimeAsync(userID, componentID, logID string, min
 		desc := "Координация и приёмка результатов интеллектуальной деятельности по компоненту."
 		rawOut, cerr := tr.CreateIssue(ctx, componentID, title, desc)
 		if cerr != nil {
-			log.Printf("[blago-plugin] pushMasterTimeAsync(%s): CreateIssue failed: %v", componentID, cerr)
-			return
+			return fmt.Errorf("CreateIssue failed: %w", cerr)
 		}
 		issueID = issueIDTokenRE.FindString(rawOut)
 		if issueID == "" {
-			log.Printf("[blago-plugin] pushMasterTimeAsync(%s): could not parse issue ID from CreateIssue output: %q", componentID, rawOut)
-			return
+			return fmt.Errorf("could not parse issue ID from CreateIssue output: %q", rawOut)
 		}
 	}
 	if issueID != "" && issueID != comp.MasterTimeIssueID {
 		_ = p.store.UpdateComponentMasterTimeIssue(ctx, componentID, issueID)
 	}
 	if issueID == "" {
-		return
+		return errors.New("не удалось определить задачу учёта времени Мастера")
 	}
 
 	// Mutate frontmatter and push atomically inside the user's FIFO blago CLI queue
@@ -520,10 +962,11 @@ func (p *BlagoPlugin) pushMasterTimeAsync(userID, componentID, logID string, min
 		synced = true
 		return nil
 	})
-	if opErr != nil {
-		log.Printf("[blago-plugin] pushMasterTimeAsync(%s): sync failed: %v", componentID, opErr)
-	}
 	_ = p.store.UpdateMasterTimeLogSync(ctx, logID, issueID, synced)
+	if opErr != nil {
+		return fmt.Errorf("sync failed: %w", opErr)
+	}
+	return nil
 }
 
 func applyFactHoursDelta(issueFile, username string, minutes int) error {
@@ -562,10 +1005,7 @@ func applyFactHoursDelta(issueFile, username string, minutes int) error {
 	meta["creators"] = creators
 
 	// Read existing fact_hours array and add delta hours (rounded to 2 decimals, min 0.02h)
-	deltaHours := math.Round((float64(minutes)/60.0)*100) / 100
-	if deltaHours <= 0 && minutes > 0 {
-		deltaHours = 0.02
-	}
+	deltaHours := minutesToFactHours(minutes)
 	type fhEntry struct {
 		Username string  `yaml:"username"`
 		Hours    float64 `yaml:"hours"`

@@ -1,6 +1,6 @@
 id: "kandev-plugin-blago"
 api_version: 2
-version: "0.1.10"
+version: "0.1.11"
 display_name: "Благорост"
 description: "Мост Благороста с BLAGODEV: проекты и компоненты как нативные задачи, задачи Благороста как подзадачи, артефакты, чаты/звонки, таймер Мастера и MCP-инструменты."
 author: "coopenomics"
@@ -131,6 +131,14 @@ actions:
     access: "authenticated"
     max_body_bytes: 16384
   - key: "blago.time.resume"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 16384
+  - key: "blago.time.history"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 16384
+  - key: "blago.time.retry_sync"
     scope: "workspace"
     access: "authenticated"
     max_body_bytes: 16384
