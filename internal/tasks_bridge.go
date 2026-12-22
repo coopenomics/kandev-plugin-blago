@@ -359,15 +359,26 @@ type utilityAgentInvoker interface {
 }
 
 func (p *BlagoPlugin) generateTitleViaUtilityAgent(ctx context.Context, host utilityAgentInvoker, taskID, userMsg string) string {
+	title, _ := p.generateIssueMetaViaUtilityAgent(ctx, host, taskID, userMsg)
+	return title
+}
+
+func (p *BlagoPlugin) generateIssueMetaViaUtilityAgent(ctx context.Context, host utilityAgentInvoker, taskID, userMsg string) (string, string) {
 	prompt := fmt.Sprintf(
-		"Сформулируй краткий содержательный заголовок задачи на русском языке по смыслу сообщения пользователя (3–7 слов, до 44 символов). Игнорируй приветствия, обращения и вводные слова вроде «слушай», «привет», «ну», «короче». С заглавной буквы только первое слово и имена собственные. Верни ТОЛЬКО одну строку с заголовком, без кавычек, без точки в конце, без префиксов и пояснений.\n\n%s",
-		truncateRunes(userMsg, 1500),
+		"Сформулируй по смыслу сообщения пользователя краткий заголовок и чистое деловое описание задачи Благороста на русском языке.\n"+
+			"Игнорируй приветствия, вводные слова, оговорки и нецензурную лексику из голосовой диктовки.\n\n"+
+			"Верни ответ строго в формате:\n"+
+			"Заголовок: <3–7 слов, до 44 символов, с заглавной буквы только первое слово и имена собственные, без кавычек и точки в конце>\n"+
+			"Описание:\n"+
+			"<1–2 коротких абзаца или маркированный список из 2–5 пунктов: цель задачи, контекст и ожидаемый результат; до 1000 символов, деловой стиль, без заголовков #>\n\n"+
+			"Сообщение пользователя:\n%s",
+		truncateRunes(userMsg, 3000),
 	)
 	for attempt := 0; attempt < 2; attempt++ {
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
-				return ""
+				return "", ""
 			case <-time.After(utilityTitleRetryDelay):
 			}
 		}
@@ -376,8 +387,9 @@ func (p *BlagoPlugin) generateTitleViaUtilityAgent(ctx context.Context, host uti
 		resp, uerr := host.InvokeUtilityAgent(uCtx, prompt)
 		cancel()
 		if uerr == nil {
-			if title := cleanGeneratedTitle(resp); title != "" {
-				return title
+			title, desc := parseGeneratedIssueMeta(resp)
+			if title != "" {
+				return title, desc
 			}
 			log.Printf("[blago-plugin] autoTitle(%s): utility agent returned empty title (attempt %d, raw=%q)", taskID, attempt+1, truncateRunes(resp, 120))
 		} else {
@@ -388,7 +400,7 @@ func (p *BlagoPlugin) generateTitleViaUtilityAgent(ctx context.Context, host uti
 			break
 		}
 	}
-	return ""
+	return "", ""
 }
 
 func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Component, t *pluginsdk.Task, candidateMsg string) string {
@@ -430,7 +442,11 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 
 	var shortTitle string
 	var firstUserMsg string
-	if isDefault {
+	var generatedDesc string
+	loadFirstUserMsg := func() string {
+		if firstUserMsg != "" {
+			return firstUserMsg
+		}
 		firstUserMsg = extractCleanUserMessage(candidateMsg, t.Description)
 		if firstUserMsg == "" {
 			msgs, _, err := host.Messages().List(ctx, pluginsdk.MessageFilter{
@@ -450,10 +466,13 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 				}
 			}
 		}
-		if firstUserMsg == "" {
+		return firstUserMsg
+	}
+	if isDefault {
+		if loadFirstUserMsg() == "" {
 			return ""
 		}
-		shortTitle = p.generateTitleViaUtilityAgent(ctx, host, t.ID, firstUserMsg)
+		shortTitle, generatedDesc = p.generateIssueMetaViaUtilityAgent(ctx, host, t.ID, firstUserMsg)
 		if shortTitle == "" {
 			shortTitle = fallbackTitleFromMessage(firstUserMsg)
 		}
@@ -461,6 +480,9 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 		shortTitle = stripTitleBrackets(curTitle, comp.BlagoID, linkedIssueID)
 		if shortTitle == "" {
 			shortTitle = curTitle
+		}
+		if needsIssue && loadFirstUserMsg() != "" {
+			_, generatedDesc = p.generateIssueMetaViaUtilityAgent(ctx, host, t.ID, firstUserMsg)
 		}
 	}
 	if shortTitle == "" {
@@ -485,7 +507,10 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 
 	if needsIssue {
 		if userID := p.activeBlagoUserID(ctx); userID != "" {
-			issueDesc := truncateRunes(firstUserMsg, 2000)
+			issueDesc := strings.TrimSpace(generatedDesc)
+			if issueDesc == "" {
+				issueDesc = fallbackDescriptionFromMessage(firstUserMsg)
+			}
 			if issueDesc == "" {
 				issueDesc = fmt.Sprintf("Задача компонента #%s «%s» (быстрая разработка).", comp.BlagoID, comp.Title)
 			}
@@ -659,7 +684,22 @@ func truncateWords(s string, maxRunes int) string {
 	return strings.TrimRight(cut, ",;:-— ")
 }
 
-var generatedTitlePrefixRE = regexp.MustCompile(`(?i)^(заголовок|название|тема|задача|title)\s*:\s*`)
+var (
+	generatedTitlePrefixRE = regexp.MustCompile(`(?i)^(заголовок|название|тема|задача|title)\s*:\s*`)
+	generatedDescMarkerRE  = regexp.MustCompile(`(?i)^(описание|суть|детали|description)\s*:\s*(.*)$`)
+)
+
+func stripCodeFences(s string) string {
+	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			continue
+		}
+		out = append(out, line)
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
+}
 
 func cleanGeneratedTitle(s string) string {
 	for _, rawLine := range strings.Split(s, "\n") {
@@ -675,6 +715,118 @@ func cleanGeneratedTitle(s string) string {
 		}
 	}
 	return ""
+}
+
+func cleanGeneratedDescription(s string) string {
+	text := stripCodeFences(s)
+	if text == "" {
+		return ""
+	}
+	lines := strings.Split(text, "\n")
+	cleaned := make([]string, 0, len(lines))
+	prevEmpty := false
+	for _, raw := range lines {
+		l := strings.TrimRight(raw, " \t")
+		if strings.TrimSpace(l) == "" {
+			if len(cleaned) > 0 && !prevEmpty {
+				cleaned = append(cleaned, "")
+				prevEmpty = true
+			}
+			continue
+		}
+		cleaned = append(cleaned, l)
+		prevEmpty = false
+	}
+	out := strings.TrimSpace(strings.Join(cleaned, "\n"))
+	const maxDescRunes = 1500
+	r := []rune(out)
+	if len(r) <= maxDescRunes {
+		return out
+	}
+	cut := string(r[:maxDescRunes])
+	if idx := strings.LastIndex(cut, "\n"); idx > 0 && len([]rune(cut[:idx])) >= maxDescRunes/2 {
+		return strings.TrimSpace(cut[:idx])
+	}
+	if idx := strings.LastIndex(cut, " "); idx > 0 && len([]rune(cut[:idx])) >= maxDescRunes/2 {
+		return strings.TrimSpace(cut[:idx]) + "…"
+	}
+	return strings.TrimSpace(cut) + "…"
+}
+
+func parseGeneratedIssueMeta(raw string) (string, string) {
+	cleaned := stripCodeFences(raw)
+	if cleaned == "" {
+		return "", ""
+	}
+	lines := strings.Split(cleaned, "\n")
+	descIdx := -1
+	descFirstLine := ""
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if m := generatedDescMarkerRE.FindStringSubmatch(trimmed); len(m) == 3 {
+			descIdx = i
+			descFirstLine = strings.TrimSpace(m[2])
+			break
+		}
+	}
+	if descIdx >= 0 {
+		titlePart := strings.Join(lines[:descIdx], "\n")
+		descLines := make([]string, 0, len(lines)-descIdx)
+		if descFirstLine != "" {
+			descLines = append(descLines, descFirstLine)
+		}
+		if descIdx+1 < len(lines) {
+			descLines = append(descLines, lines[descIdx+1:]...)
+		}
+		return cleanGeneratedTitle(titlePart), cleanGeneratedDescription(strings.Join(descLines, "\n"))
+	}
+
+	// Unlabeled multi-line fallback: if line 1 looks like a short title and subsequent lines form body.
+	firstIdx := -1
+	for i, line := range lines {
+		if strings.TrimSpace(line) != "" {
+			firstIdx = i
+			break
+		}
+	}
+	if firstIdx < 0 {
+		return "", ""
+	}
+	rest := ""
+	if firstIdx+1 < len(lines) {
+		rest = strings.TrimSpace(strings.Join(lines[firstIdx+1:], "\n"))
+	}
+	if rest != "" {
+		firstLine := strings.TrimSpace(lines[firstIdx])
+		// Handle "Заголовок:\n<title>" with no description
+		if generatedTitlePrefixRE.MatchString(firstLine) && strings.TrimSpace(generatedTitlePrefixRE.ReplaceAllString(firstLine, "")) == "" {
+			return cleanGeneratedTitle(rest), ""
+		}
+		if len([]rune(firstLine)) <= 80 {
+			return cleanGeneratedTitle(firstLine), cleanGeneratedDescription(rest)
+		}
+	}
+	return cleanGeneratedTitle(cleaned), ""
+}
+
+func fallbackDescriptionFromMessage(msg string) string {
+	s := strings.Join(strings.Fields(strings.TrimSpace(msg)), " ")
+	for i := 0; i < 6; i++ {
+		next := strings.TrimSpace(conversationalFillerRE.ReplaceAllString(s, ""))
+		if next == "" || next == s {
+			break
+		}
+		s = next
+	}
+	if s == "" {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) > 0 {
+		runes[0] = unicode.ToUpper(runes[0])
+		s = string(runes)
+	}
+	return truncateWords(s, 1000)
 }
 
 var conversationalFillerRE = regexp.MustCompile(`(?i)^(слушай|слушайте|привет|здравствуй|здравствуйте|добрый день|доброе утро|добрый вечер|короче говоря|короче|значит|в общем|смотри|смотрите|давай|давайте|пожалуйста|ну|вот|так|ок|окей|ладно|тут|есть еще кое-что|есть ещё кое-что)(?:[\s,:;.!?—-]+|$)`)

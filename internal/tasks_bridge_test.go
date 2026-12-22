@@ -868,3 +868,66 @@ func TestSelectPrimaryAndExtraRepos(t *testing.T) {
 		t.Fatalf("extractCleanUserMessage resilient fallback = %q", got)
 	}
 }
+
+func TestParseGeneratedIssueMeta(t *testing.T) {
+	t.Run("structured title and description", func(t *testing.T) {
+		raw := "```\nЗаголовок: Распределение времени по задачам.\nОписание:\nПеревести учёт времени Мастера на реальные задачи Благороста.\n\n- Убрать служебные задачи.\n- Показывать задачи в истории.\n```"
+		title, desc := parseGeneratedIssueMeta(raw)
+		if title != "Распределение времени по задачам" {
+			t.Fatalf("title = %q", title)
+		}
+		if !strings.Contains(desc, "Перевести учёт времени Мастера") || !strings.Contains(desc, "- Показывать задачи в истории.") {
+			t.Fatalf("unexpected desc:\n%s", desc)
+		}
+	})
+
+	t.Run("inline description on marker line", func(t *testing.T) {
+		raw := "Заголовок: Чистое описание задач\nОписание: Генерировать краткое описание задачи вместо сырой диктовки."
+		title, desc := parseGeneratedIssueMeta(raw)
+		if title != "Чистое описание задач" {
+			t.Fatalf("title = %q", title)
+		}
+		if desc != "Генерировать краткое описание задачи вместо сырой диктовки." {
+			t.Fatalf("desc = %q", desc)
+		}
+	})
+
+	t.Run("single line title without description", func(t *testing.T) {
+		title, desc := parseGeneratedIssueMeta("График работы и автостоп таймера Мастера")
+		if title != "График работы и автостоп таймера Мастера" || desc != "" {
+			t.Fatalf("got title=%q desc=%q", title, desc)
+		}
+	})
+
+	t.Run("title prefix on separate line without description", func(t *testing.T) {
+		title, desc := parseGeneratedIssueMeta("Заголовок:\nГрафик таймера Мастера")
+		if title != "График таймера Мастера" || desc != "" {
+			t.Fatalf("got title=%q desc=%q", title, desc)
+		}
+	})
+}
+
+func TestGenerateIssueMetaViaUtilityAgent_ReturnsTitleAndCleanDescription(t *testing.T) {
+	p, _, _, _ := setupTestPluginWithFakeBlago(t, `exit 0`, "IN_PROGRESS")
+	inv := &fakeUtilityInvoker{
+		responses: []string{
+			"Заголовок: Учёт времени по рабочим задачам\nОписание:\nПеревести распределение смен Мастера со служебных задач на реальные задачи Благороста.\n- Показывать задачи в тултипе таймера и истории.",
+		},
+	}
+	title, desc := p.generateIssueMetaViaUtilityAgent(context.Background(), inv, "task-1", "Слушай, короче, надо поправить таймер")
+	if title != "Учёт времени по рабочим задачам" {
+		t.Fatalf("title = %q", title)
+	}
+	if !strings.Contains(desc, "Перевести распределение смен Мастера") {
+		t.Fatalf("unexpected desc = %q", desc)
+	}
+}
+
+func TestFallbackDescriptionFromMessage_CleanBoundary(t *testing.T) {
+	msg := "Слушай, ну короче, нужно перевести учёт времени Мастера на реальные задачи Благороста."
+	got := fallbackDescriptionFromMessage(msg)
+	want := "Нужно перевести учёт времени Мастера на реальные задачи Благороста."
+	if got != want {
+		t.Fatalf("fallbackDescriptionFromMessage() = %q, want %q", got, want)
+	}
+}
