@@ -3165,16 +3165,12 @@
         const timeSummary = compData && compData.master_time_summary;
         const timeLogs = (timeSummary && timeSummary.logs) || [];
         const totalMasterMins = (timeSummary && timeSummary.total_minutes) || 0;
-        const issueTimeMap = useMemo(() => {
-          const m = {};
-          ((timeSummary && timeSummary.by_issue) || []).forEach((it) => {
-            if (it && it.blago_issue_id) m[it.blago_issue_id] = it;
-          });
-          return m;
-        }, [timeSummary]);
-        const workIssuesForTime = useMemo(
-          () => issues.filter((iss) => !String(iss.title || "").includes("Управление производством") && !String(iss.title || "").includes("[MASTER]")),
-          [issues]
+        const issueTimeMap = {};
+        ((timeSummary && timeSummary.by_issue) || []).forEach((it) => {
+          if (it && it.blago_issue_id) issueTimeMap[it.blago_issue_id] = it;
+        });
+        const workIssuesForTime = issues.filter(
+          (iss) => !String(iss.title || "").includes("Управление производством") && !String(iss.title || "").includes("[MASTER]")
         );
         const openManualTimeModal = () => {
           const preferred =
