@@ -327,6 +327,9 @@ func TestLogManualMasterTime_RequiresWorkIssueAndComputesByIssue(t *testing.T) {
 	p, _, _, _ := setupTestPluginWithFakeBlago(t, `exit 0`, "IN_PROGRESS")
 	ctx := context.Background()
 	_ = p.store.UpsertComponent(ctx, Component{BlagoID: "79", ProjectBlagoID: "7", Title: "Конвейер разработки v1"})
+	if err := p.store.UpdateUserAccess(ctx, "default-user", []string{"7"}, []string{"79"}, ""); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := p.LogManualMasterTime(ctx, "default-user", "79", "", 30, "Без задачи"); err == nil {
 		t.Fatal("expected LogManualMasterTime without issue_id to fail")
