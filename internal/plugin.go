@@ -266,7 +266,7 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 		for i := range issues {
 			issues[i].Description = ""
 		}
-		timeSummary, _ := p.GetMasterTimeSummary(ctx, compID)
+		timeSummary, _ := p.GetMasterTimeSummary(ctx, actorID, compID)
 		var rootTask *pluginsdk.Task
 		if p.Host() != nil {
 			for _, ct := range compTasks {
@@ -397,7 +397,7 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 
 	case "blago.time.get":
 		compID := firstString(body, "component_id")
-		res, err := p.GetMasterTimeSummary(ctx, compID)
+		res, err := p.GetMasterTimeSummary(ctx, actorID, compID)
 		if err != nil {
 			return jsonError(400, err.Error()), nil
 		}
@@ -405,6 +405,7 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 
 	case "blago.time.start":
 		compID := firstString(body, "component_id")
+		issueID := firstString(body, "issue_id")
 		if compID == "" || compID == "__global__" {
 			res, err := p.StartGlobalShift(ctx, actorID)
 			if err != nil {
@@ -412,7 +413,7 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 			}
 			return jsonOK(res), nil
 		}
-		res, err := p.StartMasterTimer(ctx, actorID, compID)
+		res, err := p.StartMasterTimer(ctx, actorID, compID, issueID)
 		if err != nil {
 			return jsonError(400, err.Error()), nil
 		}
@@ -439,9 +440,10 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 			return p.handleTimeScheduleOp(ctx, actorID, op, req.Body, body)
 		}
 		compID := firstString(body, "component_id")
+		issueID := firstString(body, "issue_id")
 		minutes := extractInt(body, "minutes", 0)
 		note := firstString(body, "note")
-		res, err := p.LogManualMasterTime(ctx, actorID, compID, minutes, note)
+		res, err := p.LogManualMasterTime(ctx, actorID, compID, issueID, minutes, note)
 		if err != nil {
 			return jsonError(400, err.Error()), nil
 		}
@@ -546,7 +548,8 @@ func (p *BlagoPlugin) handleTimeScheduleOp(
 		if logID == "" {
 			return jsonError(400, "укажите log_id"), nil
 		}
-		res, err := p.RetryMasterTimeLogSync(ctx, actorID, logID)
+		issueID := strings.TrimSpace(firstString(body, "issue_id"))
+		res, err := p.RetryMasterTimeLogSync(ctx, actorID, logID, issueID)
 		if err != nil {
 			return jsonError(400, err.Error()), nil
 		}
