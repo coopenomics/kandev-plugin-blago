@@ -160,7 +160,7 @@ func (p *BlagoPlugin) OpenOrCreateComponentTask(ctx context.Context, userID, wor
 			TaskID:  created.ID,
 		})
 	}
-	p.RecordGlobalShiftActivity(ctx, comp.BlagoID)
+	p.RecordGlobalShiftTaskActivity(ctx, comp.BlagoID, created.ID, linkedIssueID)
 
 	createdSubs := 0
 	if req.SyncSubtasks {
@@ -496,6 +496,7 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 					BlagoID: linkedIssueID,
 					TaskID:  t.ID,
 				})
+				_ = p.store.BindActiveShiftTaskActivityIssue(ctx, t.ID, linkedIssueID)
 			}
 		}
 	}
@@ -754,7 +755,7 @@ func (p *BlagoPlugin) createSubtaskForIssue(
 		TaskID:   created.ID,
 		ParentID: parentTaskID,
 	})
-	p.RecordGlobalShiftActivity(ctx, comp.BlagoID)
+	p.RecordGlobalShiftTaskActivity(ctx, comp.BlagoID, created.ID, iss.ID)
 	return created, nil
 }
 
@@ -1224,6 +1225,7 @@ func (p *BlagoPlugin) linkIssueToTask(ctx context.Context, componentID, issueID,
 		BlagoID: issueID,
 		TaskID:  taskID,
 	})
+	_ = p.store.BindActiveShiftTaskActivityIssue(ctx, taskID, issueID)
 	host := p.Host()
 	if host == nil {
 		return
@@ -1394,23 +1396,64 @@ func (p *BlagoPlugin) HandleTaskEvent(ctx context.Context, ev *pluginsdk.Event) 
 		return nil
 	}
 
-	// Record shift activity at most once per event and schedule auto-titling for component launch tasks
-	recordedComp := false
-	if ct, cerr := p.store.GetComponentTaskByTaskID(ctx, taskID); cerr == nil && ct != nil {
-		p.RecordGlobalShiftActivity(ctx, ct.ComponentBlagoID)
-		recordedComp = true
-		p.scheduleAutoTitle(ct.ComponentBlagoID, taskID, candidateMsg)
-	}
-	link, err := p.store.GetTaskLinkByTaskID(ctx, taskID)
-	if err == nil && link != nil && !recordedComp {
-		if link.Kind == "component" {
-			p.RecordGlobalShiftActivity(ctx, link.BlagoID)
-			p.scheduleAutoTitle(link.BlagoID, taskID, candidateMsg)
-		} else if link.Kind == "issue" && link.ParentID != "" {
-			if parentCT, _ := p.store.GetComponentTaskByTaskID(ctx, link.ParentID); parentCT != nil {
-				p.RecordGlobalShiftActivity(ctx, parentCT.ComponentBlagoID)
+	// Record task-level shift activity at most once per event and schedule auto-titling for component launch tasks
+	activityCompID := ""
+	activityIssueID := ""
+	if issueLink, ilerr := p.store.GetIssueLinkByTaskID(ctx, taskID); ilerr == nil && issueLink != nil {
+		activityIssueID = strings.TrimSpace(issueLink.BlagoID)
+		if issueLink.ParentID != "" {
+			if parentCT, _ := p.store.GetComponentTaskByTaskID(ctx, issueLink.ParentID); parentCT != nil {
+				activityCompID = parentCT.ComponentBlagoID
 			}
 		}
+	}
+	if ct, cerr := p.store.GetComponentTaskByTaskID(ctx, taskID); cerr == nil && ct != nil {
+		if activityCompID == "" {
+			activityCompID = ct.ComponentBlagoID
+		}
+		p.scheduleAutoTitle(ct.ComponentBlagoID, taskID, candidateMsg)
+	}
+	if link, err := p.store.GetTaskLinkByTaskID(ctx, taskID); err == nil && link != nil {
+		if link.Kind == "component" {
+			if activityCompID == "" {
+				activityCompID = link.BlagoID
+			}
+			p.scheduleAutoTitle(link.BlagoID, taskID, candidateMsg)
+		} else if link.Kind == "issue" {
+			if activityIssueID == "" {
+				activityIssueID = strings.TrimSpace(link.BlagoID)
+			}
+			if activityCompID == "" && link.ParentID != "" {
+				if parentCT, _ := p.store.GetComponentTaskByTaskID(ctx, link.ParentID); parentCT != nil {
+					activityCompID = parentCT.ComponentBlagoID
+				}
+			}
+		}
+	}
+	if activityIssueID == "" {
+		if meta, ok := ev.Payload["metadata"].(map[string]any); ok {
+			activityIssueID = extractIssueIDFromMetadata(meta)
+		}
+		if activityIssueID == "" {
+			if taskObj, ok := ev.Payload["task"].(map[string]any); ok {
+				if meta, okM := taskObj["metadata"].(map[string]any); okM {
+					activityIssueID = extractIssueIDFromMetadata(meta)
+				}
+				if activityIssueID == "" {
+					if ids := extractIssueIDsFromTitle(firstString(taskObj, "title")); len(ids) > 0 {
+						activityIssueID = ids[0]
+					}
+				}
+			}
+		}
+		if activityIssueID == "" {
+			if ids := extractIssueIDsFromTitle(firstString(ev.Payload, "title")); len(ids) > 0 {
+				activityIssueID = ids[0]
+			}
+		}
+	}
+	if activityCompID != "" || activityIssueID != "" {
+		p.RecordGlobalShiftTaskActivity(ctx, activityCompID, taskID, activityIssueID)
 	}
 	if ev.EventType != "task.moved" && ev.EventType != "task.state_changed" {
 		return nil
@@ -1773,9 +1816,10 @@ func (p *BlagoPlugin) scheduleTaskDeleteSync(job taskDeleteSyncJob) {
 func (p *BlagoPlugin) runTaskDeleteSync(ctx context.Context, job taskDeleteSyncJob) {
 	issueID, userID := p.resolveDeleteIssueAndUser(ctx, job)
 
-	// Always clean up dead local links for the deleted BLAGODEV task.
+	// Always clean up dead local links and active shift activity for the deleted BLAGODEV task.
 	_ = p.store.DeleteTaskLinksByTaskID(ctx, job.TaskID)
 	_ = p.store.DeleteComponentTask(ctx, job.TaskID)
+	_ = p.store.DeleteActiveShiftActivityForTaskOrIssue(ctx, job.TaskID, issueID)
 
 	if issueID == "" || userID == "" {
 		return

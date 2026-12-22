@@ -299,7 +299,7 @@ func TestRetryMasterTimeLogSync_PushesAndIsIdempotent(t *testing.T) {
 	}
 
 	// Second retry must be a no-op (no double counting!)
-	if _, err := p.RetryMasterTimeLogSync(ctx, "default-user", "mt-retry-1"); err != nil {
+	if _, err := p.RetryMasterTimeLogSync(ctx, "default-user", "mt-retry-1", ""); err != nil {
 		t.Fatalf("idempotent second retry failed: %v", err)
 	}
 	raw2, err := os.ReadFile(issueFile)

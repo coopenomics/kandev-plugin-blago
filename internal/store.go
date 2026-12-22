@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS master_time_logs (
 	id TEXT PRIMARY KEY,
 	component_blago_id TEXT NOT NULL,
 	user_id TEXT NOT NULL DEFAULT '',
+	task_id TEXT NOT NULL DEFAULT '',
 	blago_issue_id TEXT NOT NULL DEFAULT '',
 	started_at TEXT NOT NULL,
 	stopped_at TEXT NOT NULL DEFAULT '',
@@ -134,6 +135,18 @@ CREATE TABLE IF NOT EXISTS master_shift_activity (
 	PRIMARY KEY (shift_id, component_blago_id)
 );
 
+CREATE TABLE IF NOT EXISTS master_shift_task_activity (
+	shift_id TEXT NOT NULL,
+	activity_key TEXT NOT NULL,
+	component_blago_id TEXT NOT NULL,
+	task_id TEXT NOT NULL DEFAULT '',
+	blago_issue_id TEXT NOT NULL DEFAULT '',
+	events_count INTEGER NOT NULL DEFAULT 1,
+	last_event_at TEXT NOT NULL,
+	PRIMARY KEY (shift_id, activity_key)
+);
+CREATE INDEX IF NOT EXISTS idx_master_shift_task_act_shift ON master_shift_task_activity(shift_id);
+
 CREATE TABLE IF NOT EXISTS master_schedules (
 	user_id TEXT PRIMARY KEY,
 	enabled INTEGER NOT NULL DEFAULT 1,
@@ -163,6 +176,10 @@ func OpenStore(dataDir string) (*Store, error) {
 	if err := ensureTableColumn(db, "master_shifts", "source", "TEXT NOT NULL DEFAULT 'manual'"); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate master_shifts.source: %w", err)
+	}
+	if err := ensureTableColumn(db, "master_time_logs", "task_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate master_time_logs.task_id: %w", err)
 	}
 	return &Store{db: db}, nil
 }
@@ -593,9 +610,9 @@ func (s *Store) CreateMasterTimeLog(ctx context.Context, l MasterTimeLog) (*Mast
 		synced = 1
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO master_time_logs (id, component_blago_id, user_id, blago_issue_id, started_at, stopped_at, minutes, note, synced_to_blago)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, l.ID, l.ComponentBlagoID, l.UserID, l.BlagoIssueID, l.StartedAt, l.StoppedAt, l.Minutes, l.Note, synced)
+		INSERT INTO master_time_logs (id, component_blago_id, user_id, task_id, blago_issue_id, started_at, stopped_at, minutes, note, synced_to_blago)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, l.ID, l.ComponentBlagoID, l.UserID, l.TaskID, l.BlagoIssueID, l.StartedAt, l.StoppedAt, l.Minutes, l.Note, synced)
 	if err != nil {
 		return nil, err
 	}
@@ -628,7 +645,7 @@ func (s *Store) UpdateMasterTimeLogSync(ctx context.Context, id, issueID string,
 
 func (s *Store) ListMasterTimeLogs(ctx context.Context, componentBlagoID string) ([]MasterTimeLog, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, component_blago_id, user_id, blago_issue_id, started_at, stopped_at, minutes, note, synced_to_blago
+		SELECT id, component_blago_id, user_id, task_id, blago_issue_id, started_at, stopped_at, minutes, note, synced_to_blago
 		FROM master_time_logs WHERE component_blago_id = ? ORDER BY started_at DESC
 	`, componentBlagoID)
 	if err != nil {
@@ -639,7 +656,7 @@ func (s *Store) ListMasterTimeLogs(ctx context.Context, componentBlagoID string)
 	for rows.Next() {
 		var l MasterTimeLog
 		var syncInt int
-		if err := rows.Scan(&l.ID, &l.ComponentBlagoID, &l.UserID, &l.BlagoIssueID, &l.StartedAt, &l.StoppedAt, &l.Minutes, &l.Note, &syncInt); err != nil {
+		if err := rows.Scan(&l.ID, &l.ComponentBlagoID, &l.UserID, &l.TaskID, &l.BlagoIssueID, &l.StartedAt, &l.StoppedAt, &l.Minutes, &l.Note, &syncInt); err != nil {
 			return nil, err
 		}
 		l.SyncedToBlago = syncInt == 1
@@ -652,7 +669,7 @@ func (s *Store) ListMasterTimeLogs(ctx context.Context, componentBlagoID string)
 }
 
 func (s *Store) GetActiveMasterTimeLog(ctx context.Context, componentBlagoID string) (*MasterTimeLog, error) {
-	q := `SELECT id, component_blago_id, user_id, blago_issue_id, started_at, stopped_at, minutes, note, synced_to_blago FROM master_time_logs WHERE stopped_at = ''`
+	q := `SELECT id, component_blago_id, user_id, task_id, blago_issue_id, started_at, stopped_at, minutes, note, synced_to_blago FROM master_time_logs WHERE stopped_at = ''`
 	var args []any
 	if componentBlagoID != "" {
 		q += ` AND component_blago_id = ?`
@@ -661,7 +678,7 @@ func (s *Store) GetActiveMasterTimeLog(ctx context.Context, componentBlagoID str
 	q += ` ORDER BY started_at DESC LIMIT 1`
 	var l MasterTimeLog
 	var syncInt int
-	err := s.db.QueryRowContext(ctx, q, args...).Scan(&l.ID, &l.ComponentBlagoID, &l.UserID, &l.BlagoIssueID, &l.StartedAt, &l.StoppedAt, &l.Minutes, &l.Note, &syncInt)
+	err := s.db.QueryRowContext(ctx, q, args...).Scan(&l.ID, &l.ComponentBlagoID, &l.UserID, &l.TaskID, &l.BlagoIssueID, &l.StartedAt, &l.StoppedAt, &l.Minutes, &l.Note, &syncInt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -676,9 +693,9 @@ func (s *Store) GetMasterTimeLogByID(ctx context.Context, id string) (*MasterTim
 	var l MasterTimeLog
 	var syncInt int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, component_blago_id, user_id, blago_issue_id, started_at, stopped_at, minutes, note, synced_to_blago
+		SELECT id, component_blago_id, user_id, task_id, blago_issue_id, started_at, stopped_at, minutes, note, synced_to_blago
 		FROM master_time_logs WHERE id = ?
-	`, id).Scan(&l.ID, &l.ComponentBlagoID, &l.UserID, &l.BlagoIssueID, &l.StartedAt, &l.StoppedAt, &l.Minutes, &l.Note, &syncInt)
+	`, id).Scan(&l.ID, &l.ComponentBlagoID, &l.UserID, &l.TaskID, &l.BlagoIssueID, &l.StartedAt, &l.StoppedAt, &l.Minutes, &l.Note, &syncInt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -690,7 +707,7 @@ func (s *Store) GetMasterTimeLogByID(ctx context.Context, id string) (*MasterTim
 }
 
 func (s *Store) ListMasterTimeLogsByUser(ctx context.Context, userID, sinceRFC3339 string, limit int) ([]MasterTimeLog, error) {
-	q := `SELECT id, component_blago_id, user_id, blago_issue_id, started_at, stopped_at, minutes, note, synced_to_blago FROM master_time_logs WHERE user_id = ?`
+	q := `SELECT id, component_blago_id, user_id, task_id, blago_issue_id, started_at, stopped_at, minutes, note, synced_to_blago FROM master_time_logs WHERE user_id = ?`
 	args := []any{userID}
 	if sinceRFC3339 != "" {
 		q += ` AND (started_at >= ? OR stopped_at = '')`
@@ -710,7 +727,7 @@ func (s *Store) ListMasterTimeLogsByUser(ctx context.Context, userID, sinceRFC33
 	for rows.Next() {
 		var l MasterTimeLog
 		var syncInt int
-		if err := rows.Scan(&l.ID, &l.ComponentBlagoID, &l.UserID, &l.BlagoIssueID, &l.StartedAt, &l.StoppedAt, &l.Minutes, &l.Note, &syncInt); err != nil {
+		if err := rows.Scan(&l.ID, &l.ComponentBlagoID, &l.UserID, &l.TaskID, &l.BlagoIssueID, &l.StartedAt, &l.StoppedAt, &l.Minutes, &l.Note, &syncInt); err != nil {
 			return nil, err
 		}
 		l.SyncedToBlago = syncInt == 1
@@ -1056,22 +1073,86 @@ func (s *Store) ListMasterSchedules(ctx context.Context) ([]MasterSchedule, erro
 	return out, rows.Err()
 }
 
+func shiftActivityKey(componentBlagoID, taskID, blagoIssueID string) string {
+	if id := strings.TrimSpace(blagoIssueID); id != "" {
+		return "issue:" + id
+	}
+	if tid := strings.TrimSpace(taskID); tid != "" {
+		return "task:" + tid
+	}
+	return "comp:" + strings.TrimSpace(componentBlagoID)
+}
+
 func (s *Store) RecordShiftActivity(ctx context.Context, shiftID, componentBlagoID string) error {
+	return s.RecordShiftTaskActivity(ctx, shiftID, componentBlagoID, "", "")
+}
+
+func (s *Store) RecordShiftTaskActivity(ctx context.Context, shiftID, componentBlagoID, taskID, blagoIssueID string) error {
+	componentBlagoID = strings.TrimSpace(componentBlagoID)
+	taskID = strings.TrimSpace(taskID)
+	blagoIssueID = strings.TrimSpace(blagoIssueID)
+	key := shiftActivityKey(componentBlagoID, taskID, blagoIssueID)
+	if key == "comp:" {
+		return nil
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO master_shift_activity (shift_id, component_blago_id, events_count, last_event_at)
-		VALUES (?, ?, 1, ?)
-		ON CONFLICT(shift_id, component_blago_id) DO UPDATE SET
-			events_count = master_shift_activity.events_count + 1,
-			last_event_at = excluded.last_event_at
-	`, shiftID, componentBlagoID, now)
+		INSERT INTO master_shift_task_activity (shift_id, activity_key, component_blago_id, task_id, blago_issue_id, events_count, last_event_at)
+		VALUES (?, ?, ?, ?, ?, 1, ?)
+		ON CONFLICT(shift_id, activity_key) DO UPDATE SET
+			events_count = master_shift_task_activity.events_count + 1,
+			last_event_at = excluded.last_event_at,
+			component_blago_id = CASE WHEN excluded.component_blago_id != '' THEN excluded.component_blago_id ELSE master_shift_task_activity.component_blago_id END,
+			task_id = CASE WHEN excluded.task_id != '' THEN excluded.task_id ELSE master_shift_task_activity.task_id END,
+			blago_issue_id = CASE WHEN excluded.blago_issue_id != '' THEN excluded.blago_issue_id ELSE master_shift_task_activity.blago_issue_id END
+	`, shiftID, key, componentBlagoID, taskID, blagoIssueID, now)
+	return err
+}
+
+func (s *Store) BindActiveShiftTaskActivityIssue(ctx context.Context, taskID, blagoIssueID string) error {
+	taskID = strings.TrimSpace(taskID)
+	blagoIssueID = strings.TrimSpace(blagoIssueID)
+	if taskID == "" || blagoIssueID == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE master_shift_task_activity
+		SET blago_issue_id = ?
+		WHERE task_id = ? AND blago_issue_id = ''
+		  AND shift_id IN (SELECT id FROM master_shifts WHERE stopped_at = '')
+	`, blagoIssueID, taskID)
+	return err
+}
+
+func (s *Store) DeleteActiveShiftActivityForTaskOrIssue(ctx context.Context, taskID, blagoIssueID string) error {
+	taskID = strings.TrimSpace(taskID)
+	blagoIssueID = strings.TrimSpace(blagoIssueID)
+	if taskID == "" && blagoIssueID == "" {
+		return nil
+	}
+	var conds []string
+	var args []any
+	if taskID != "" {
+		conds = append(conds, "task_id = ?")
+		args = append(args, taskID)
+	}
+	if blagoIssueID != "" {
+		conds = append(conds, "blago_issue_id = ?")
+		args = append(args, blagoIssueID)
+	}
+	q := fmt.Sprintf(`
+		DELETE FROM master_shift_task_activity
+		WHERE (%s)
+		  AND shift_id IN (SELECT id FROM master_shifts WHERE stopped_at = '')
+	`, strings.Join(conds, " OR "))
+	_, err := s.db.ExecContext(ctx, q, args...)
 	return err
 }
 
 func (s *Store) ListShiftActivity(ctx context.Context, shiftID string) ([]ShiftActivityItem, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT component_blago_id, events_count, last_event_at
-		FROM master_shift_activity
+		SELECT activity_key, component_blago_id, task_id, blago_issue_id, events_count, last_event_at
+		FROM master_shift_task_activity
 		WHERE shift_id = ?
 		ORDER BY events_count DESC, last_event_at DESC
 	`, shiftID)
@@ -1082,12 +1163,37 @@ func (s *Store) ListShiftActivity(ctx context.Context, shiftID string) ([]ShiftA
 	out := make([]ShiftActivityItem, 0)
 	for rows.Next() {
 		var item ShiftActivityItem
-		if err := rows.Scan(&item.ComponentBlagoID, &item.EventsCount, &item.LastEventAt); err != nil {
+		if err := rows.Scan(&item.ActivityKey, &item.ComponentBlagoID, &item.TaskID, &item.BlagoIssueID, &item.EventsCount, &item.LastEventAt); err != nil {
 			return nil, err
 		}
 		out = append(out, item)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) > 0 {
+		return out, nil
+	}
+	// Legacy fallback for historical shifts recorded before task-level activity table existed.
+	legRows, err := s.db.QueryContext(ctx, `
+		SELECT component_blago_id, events_count, last_event_at
+		FROM master_shift_activity
+		WHERE shift_id = ?
+		ORDER BY events_count DESC, last_event_at DESC
+	`, shiftID)
+	if err != nil {
+		return nil, err
+	}
+	defer legRows.Close()
+	for legRows.Next() {
+		var item ShiftActivityItem
+		if err := legRows.Scan(&item.ComponentBlagoID, &item.EventsCount, &item.LastEventAt); err != nil {
+			return nil, err
+		}
+		item.ActivityKey = "comp:" + item.ComponentBlagoID
+		out = append(out, item)
+	}
+	return out, legRows.Err()
 }
 
 func (s *Store) ListShiftsByUser(ctx context.Context, userID, sinceRFC3339 string, limit int) ([]MasterShift, error) {
@@ -1136,23 +1242,27 @@ func (s *Store) ListShiftActivitiesForShifts(ctx context.Context, shiftIDs []str
 			placeholders[i] = "?"
 			args[i] = id
 		}
+		inClause := strings.Join(placeholders, ",")
+
 		q := fmt.Sprintf(`
-			SELECT shift_id, component_blago_id, events_count, last_event_at
-			FROM master_shift_activity
+			SELECT shift_id, activity_key, component_blago_id, task_id, blago_issue_id, events_count, last_event_at
+			FROM master_shift_task_activity
 			WHERE shift_id IN (%s)
 			ORDER BY events_count DESC, last_event_at DESC
-		`, strings.Join(placeholders, ","))
+		`, inClause)
 		rows, err := s.db.QueryContext(ctx, q, args...)
 		if err != nil {
 			return nil, err
 		}
+		hasTaskAct := make(map[string]bool)
 		for rows.Next() {
 			var sid string
 			var item ShiftActivityItem
-			if err := rows.Scan(&sid, &item.ComponentBlagoID, &item.EventsCount, &item.LastEventAt); err != nil {
+			if err := rows.Scan(&sid, &item.ActivityKey, &item.ComponentBlagoID, &item.TaskID, &item.BlagoIssueID, &item.EventsCount, &item.LastEventAt); err != nil {
 				_ = rows.Close()
 				return nil, err
 			}
+			hasTaskAct[sid] = true
 			out[sid] = append(out[sid], item)
 		}
 		if err := rows.Err(); err != nil {
@@ -1160,6 +1270,44 @@ func (s *Store) ListShiftActivitiesForShifts(ctx context.Context, shiftIDs []str
 			return nil, err
 		}
 		_ = rows.Close()
+
+		// Legacy fallback for older shifts that only exist in master_shift_activity.
+		missing := make([]any, 0)
+		missingPH := make([]string, 0)
+		for _, sid := range chunk {
+			if !hasTaskAct[sid] {
+				missing = append(missing, sid)
+				missingPH = append(missingPH, "?")
+			}
+		}
+		if len(missing) == 0 {
+			continue
+		}
+		legQ := fmt.Sprintf(`
+			SELECT shift_id, component_blago_id, events_count, last_event_at
+			FROM master_shift_activity
+			WHERE shift_id IN (%s)
+			ORDER BY events_count DESC, last_event_at DESC
+		`, strings.Join(missingPH, ","))
+		legRows, err := s.db.QueryContext(ctx, legQ, missing...)
+		if err != nil {
+			return nil, err
+		}
+		for legRows.Next() {
+			var sid string
+			var item ShiftActivityItem
+			if err := legRows.Scan(&sid, &item.ComponentBlagoID, &item.EventsCount, &item.LastEventAt); err != nil {
+				_ = legRows.Close()
+				return nil, err
+			}
+			item.ActivityKey = "comp:" + item.ComponentBlagoID
+			out[sid] = append(out[sid], item)
+		}
+		if err := legRows.Err(); err != nil {
+			_ = legRows.Close()
+			return nil, err
+		}
+		_ = legRows.Close()
 	}
 	return out, nil
 }

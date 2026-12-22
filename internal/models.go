@@ -79,7 +79,10 @@ type MasterTimeLog struct {
 	ID               string `json:"id"`
 	ComponentBlagoID string `json:"component_blago_id"`
 	UserID           string `json:"user_id"`
+	TaskID           string `json:"task_id,omitempty"`
 	BlagoIssueID     string `json:"blago_issue_id"`
+	BlagoIssueTitle  string `json:"blago_issue_title,omitempty"`
+	BlagoIssueStatus string `json:"blago_issue_status,omitempty"`
 	StartedAt        string `json:"started_at"`
 	StoppedAt        string `json:"stopped_at"`
 	Minutes          int    `json:"minutes"`
@@ -87,12 +90,23 @@ type MasterTimeLog struct {
 	SyncedToBlago    bool   `json:"synced_to_blago"`
 }
 
+type MasterIssueTimeSummary struct {
+	BlagoIssueID     string  `json:"blago_issue_id"`
+	BlagoIssueTitle  string  `json:"blago_issue_title,omitempty"`
+	BlagoIssueStatus string  `json:"blago_issue_status,omitempty"`
+	Minutes          int     `json:"minutes"`
+	Hours            float64 `json:"hours"`
+	SyncedMinutes    int     `json:"synced_minutes"`
+	UnsyncedCount    int     `json:"unsynced_count"`
+}
+
 type MasterTimeSummary struct {
-	ComponentBlagoID  string          `json:"component_blago_id"`
-	MasterTimeIssueID string          `json:"master_time_issue_id"`
-	ActiveLog         *MasterTimeLog  `json:"active_log"`
-	TotalMinutes      int             `json:"total_minutes"`
-	Logs              []MasterTimeLog `json:"logs"`
+	ComponentBlagoID  string                   `json:"component_blago_id"`
+	MasterTimeIssueID string                   `json:"master_time_issue_id,omitempty"`
+	ActiveLog         *MasterTimeLog           `json:"active_log"`
+	TotalMinutes      int                      `json:"total_minutes"`
+	ByIssue           []MasterIssueTimeSummary `json:"by_issue,omitempty"`
+	Logs              []MasterTimeLog          `json:"logs"`
 }
 
 type GlobalActiveTimer struct {
@@ -140,8 +154,13 @@ type MasterShift struct {
 }
 
 type ShiftActivityItem struct {
+	ActivityKey      string `json:"activity_key,omitempty"`
 	ComponentBlagoID string `json:"component_blago_id"`
 	ComponentTitle   string `json:"component_title,omitempty"`
+	TaskID           string `json:"task_id,omitempty"`
+	BlagoIssueID     string `json:"blago_issue_id,omitempty"`
+	BlagoIssueTitle  string `json:"blago_issue_title,omitempty"`
+	BlagoIssueStatus string `json:"blago_issue_status,omitempty"`
 	EventsCount      int    `json:"events_count"`
 	Minutes          int    `json:"minutes,omitempty"`
 	LastEventAt      string `json:"last_event_at,omitempty"`
@@ -164,7 +183,10 @@ type MasterHistoryAllocation struct {
 	ComponentTitle   string  `json:"component_title,omitempty"`
 	ProjectBlagoID   string  `json:"project_blago_id,omitempty"`
 	ProjectTitle     string  `json:"project_title,omitempty"`
+	TaskID           string  `json:"task_id,omitempty"`
 	BlagoIssueID     string  `json:"blago_issue_id,omitempty"`
+	BlagoIssueTitle  string  `json:"blago_issue_title,omitempty"`
+	BlagoIssueStatus string  `json:"blago_issue_status,omitempty"`
 	Minutes          int     `json:"minutes"`
 	Hours            float64 `json:"hours"`
 	EventsCount      int     `json:"events_count,omitempty"`
@@ -205,6 +227,30 @@ type MasterHistoryComponentSummary struct {
 	HasPending       bool    `json:"has_pending,omitempty"`
 }
 
+type MasterHistoryIssueSummary struct {
+	BlagoIssueID     string  `json:"blago_issue_id"`
+	BlagoIssueTitle  string  `json:"blago_issue_title,omitempty"`
+	BlagoIssueStatus string  `json:"blago_issue_status,omitempty"`
+	ComponentBlagoID string  `json:"component_blago_id"`
+	ComponentTitle   string  `json:"component_title,omitempty"`
+	ProjectBlagoID   string  `json:"project_blago_id,omitempty"`
+	ProjectTitle     string  `json:"project_title,omitempty"`
+	Minutes          int     `json:"minutes"`
+	Hours            float64 `json:"hours"`
+	Percent          int     `json:"percent"`
+	EventsCount      int     `json:"events_count,omitempty"`
+	SyncedMinutes    int     `json:"synced_minutes"`
+	UnsyncedCount    int     `json:"unsynced_count"`
+	HasPending       bool    `json:"has_pending,omitempty"`
+}
+
+type MasterHistoryIssueOption struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Status      string `json:"status"`
+	ComponentID string `json:"component_id"`
+}
+
 type MasterTimeHistoryDay struct {
 	Date              string                          `json:"date"`
 	TotalShiftMinutes int                             `json:"total_shift_minutes"`
@@ -215,6 +261,7 @@ type MasterTimeHistoryDay struct {
 	ManualCount       int                             `json:"manual_count"`
 	HasActiveShift    bool                            `json:"has_active_shift,omitempty"`
 	Components        []MasterHistoryComponentSummary `json:"components"`
+	Issues            []MasterHistoryIssueSummary     `json:"issues"`
 	Entries           []MasterHistoryEntry            `json:"entries"`
 }
 
@@ -227,14 +274,16 @@ type MasterTimeHistorySummary struct {
 	SyncedMinutes    int                             `json:"synced_minutes"`
 	UnsyncedCount    int                             `json:"unsynced_count"`
 	ByComponent      []MasterHistoryComponentSummary `json:"by_component"`
+	ByIssue          []MasterHistoryIssueSummary     `json:"by_issue"`
 }
 
 type MasterTimeHistory struct {
-	Timezone  string                   `json:"timezone"`
-	TodayDate string                   `json:"today_date"`
-	DaysLimit int                      `json:"days_limit"`
-	Summary   MasterTimeHistorySummary `json:"summary"`
-	Days      []MasterTimeHistoryDay   `json:"days"`
+	Timezone     string                     `json:"timezone"`
+	TodayDate    string                     `json:"today_date"`
+	DaysLimit    int                        `json:"days_limit"`
+	Summary      MasterTimeHistorySummary   `json:"summary"`
+	Days         []MasterTimeHistoryDay     `json:"days"`
+	IssueOptions []MasterHistoryIssueOption `json:"issue_options,omitempty"`
 }
 
 type ChatMessageFile struct {

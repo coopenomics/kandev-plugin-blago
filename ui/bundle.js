@@ -1280,12 +1280,17 @@
               const pauseSuffix = pauseClock ? ` · пауза до ${pauseClock}` : "";
               if (allocs.length === 0) {
                 host.toast.info(
-                  `${wasPaused ? "Смена на паузе" : "Смена остановлена"} (${(stopRes && stopRes.total_minutes) || 0} мин): активности по компонентам не было${pauseSuffix}`
+                  `${wasPaused ? "Смена на паузе" : "Смена остановлена"} (${(stopRes && stopRes.total_minutes) || 0} мин): активности по задачам не было${pauseSuffix}`
                 );
               } else {
                 const summary = allocs
                   .filter((a) => (a.minutes || 0) > 0)
-                  .map((a) => `#${a.component_blago_id}${a.component_title ? ` ${a.component_title}` : ""} (${a.minutes}м / ${formatHours(a.minutes)})`)
+                  .map((a) => {
+                    const label = a.blago_issue_id
+                      ? `${a.blago_issue_id}${a.blago_issue_title ? ` ${a.blago_issue_title}` : ""}`
+                      : `#${a.component_blago_id}${a.component_title ? ` ${a.component_title}` : ""}`;
+                    return `${label} (${a.minutes}м / ${formatHours(a.minutes)})`;
+                  })
                   .join(", ");
                 host.toast.success(`Смена ${stopRes.total_minutes} мин распределена: ${summary}${pauseSuffix}`);
               }
@@ -1368,12 +1373,17 @@
 
           const fallbackTitle = allocs.length > 0
             ? `Распределение (${totalMins} мин${stopClock ? `, автостоп в ${stopClock}` : ""}): ` +
-              allocs.map((a) => `#${a.component_blago_id} ${a.component_title || ""} — ${a.minutes} мин (${formatHours(a.minutes)})`).join("; ")
+              allocs.map((a) => {
+                const label = a.blago_issue_id
+                  ? `${a.blago_issue_id} ${a.blago_issue_title || ""}`.trim()
+                  : `#${a.component_blago_id} ${a.component_title || ""}`.trim();
+                return `${label} — ${a.minutes} мин (${formatHours(a.minutes)})`;
+              }).join("; ")
             : `Смена Мастера (${totalMins} мин${stopClock ? `, автостоп в ${stopClock}` : ""}). Нажмите, чтобы ${autoMode ? "поставить на паузу" : "остановить"}.`;
 
           const chipLabel = stopClock
             ? `${actionIcon} ${totalMins}м · до ${stopClock}`
-            : `${actionIcon} ${totalMins}м${shiftActs.length > 0 ? ` (${shiftActs.length} комп.)` : ""}`;
+            : `${actionIcon} ${totalMins}м${shiftActs.length > 0 ? ` (${shiftActs.length} зад.)` : ""}`;
 
           const btn = h(
             "button",
@@ -1406,18 +1416,36 @@
               ].filter(Boolean).join(" · ")
             ),
             allocs.length === 0
-              ? h("div", { style: { color: "var(--muted-foreground)" } }, "Активности по компонентам пока нет — при остановке время не будет списано.")
+              ? h("div", { style: { color: "var(--muted-foreground)" } }, "Активности по задачам пока нет — при остановке время не будет списано.")
               : h(
                   "div",
                   { className: "kpb-timer-tip-list" },
-                  allocs.map((a) =>
+                  allocs.map((a, idx) =>
                     h(
                       "div",
-                      { key: a.component_blago_id, className: "kpb-timer-tip-row" },
+                      { key: a.blago_issue_id || a.activity_key || `${a.component_blago_id}-${idx}`, className: "kpb-timer-tip-row", style: { alignItems: "flex-start" } },
                       h(
-                        "span",
-                        { className: "kpb-timer-tip-name" },
-                        `#${a.component_blago_id}${a.component_title ? ` ${a.component_title}` : ""}`
+                        "div",
+                        { style: { minWidth: 0, flex: 1, display: "flex", flexDirection: "column", gap: "0.1rem" } },
+                        a.blago_issue_id
+                          ? h(
+                              "span",
+                              { className: "kpb-timer-tip-name" },
+                              `${a.blago_issue_id}${a.blago_issue_title ? ` · ${a.blago_issue_title}` : ""}`
+                            )
+                          : h(
+                              "span",
+                              { className: "kpb-timer-tip-name", style: { color: "var(--muted-foreground)" } },
+                              `Без привязанной задачи (#${a.component_blago_id})`
+                            ),
+                        h(
+                          "span",
+                          { style: { fontSize: "0.68rem", color: "var(--muted-foreground)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } },
+                          [
+                            `#${a.component_blago_id}${a.component_title ? ` ${a.component_title}` : ""}`,
+                            a.blago_issue_status || null,
+                          ].filter(Boolean).join(" · ")
+                        )
                       ),
                       h(
                         "span",
@@ -1651,6 +1679,7 @@
         const [errMsg, setErrMsg] = useState("");
         const [retryingId, setRetryingId] = useState("");
         const [expandedDays, setExpandedDays] = useState({});
+        const [assignIssueByLog, setAssignIssueByLog] = useState({});
 
         useEffect(() => {
           setCompFilter(initialComponentId || "");
@@ -1678,11 +1707,13 @@
           loadHistory(daysLimit);
         }, [daysLimit, refreshKey]);
 
-        const handleRetrySync = async (logId) => {
+        const handleRetrySync = async (logId, overrideIssueId) => {
           if (!logId || retryingId) return;
           setRetryingId(logId);
           try {
-            await callTimeAction("blago.time.retry_sync", "retry_sync", { log_id: logId });
+            const payload = { log_id: logId };
+            if (overrideIssueId) payload.issue_id = overrideIssueId;
+            await callTimeAction("blago.time.retry_sync", "retry_sync", payload);
             host.toast.success("Начисление отправлено в Благорост");
             await loadHistory(daysLimit);
           } catch (err) {
@@ -1695,6 +1726,7 @@
         const tz = (history && history.timezone) || (activeTimer && activeTimer.schedule && activeTimer.schedule.timezone) || detectBrowserTimezone();
         const todayDate = (history && history.today_date) || formatDateInTZ(new Date().toISOString(), tz);
         const allComponents = (history && history.summary && history.summary.by_component) || [];
+        const issueOptions = (history && history.issue_options) || [];
 
         const filteredView = useMemo(() => {
           if (!history) return null;
@@ -1712,8 +1744,10 @@
             synced_minutes: 0,
             unsynced_count: 0,
             by_component: [],
+            by_issue: [],
           };
           const compAgg = {};
+          const issueAgg = {};
 
           daysList.forEach((day) => {
             const matchedEntries = [];
@@ -1764,6 +1798,22 @@
               compAgg[c.component_blago_id].events_count += c.events_count || 0;
             });
 
+            const dayIssuesRaw = (day.issues || []).filter((iss) => iss.component_blago_id === compFilter);
+            const dayIssues = dayIssuesRaw.map((iss) => Object.assign({}, iss, {
+              percent: dayAlloc > 0 ? Math.round(((iss.minutes || 0) * 100) / dayAlloc) : 0,
+            }));
+            dayIssues.forEach((iss) => {
+              const key = iss.blago_issue_id || `__unassigned__:${iss.component_blago_id}`;
+              if (!issueAgg[key]) {
+                issueAgg[key] = Object.assign({}, iss, { minutes: 0, synced_minutes: 0, unsynced_count: 0, events_count: 0, has_pending: false });
+              }
+              issueAgg[key].minutes += iss.minutes || 0;
+              issueAgg[key].synced_minutes += iss.synced_minutes || 0;
+              issueAgg[key].unsynced_count += iss.unsynced_count || 0;
+              issueAgg[key].events_count += iss.events_count || 0;
+              if (iss.has_pending) issueAgg[key].has_pending = true;
+            });
+
             outDays.push(Object.assign({}, day, {
               total_shift_minutes: dayTotal,
               allocated_minutes: dayAlloc,
@@ -1773,6 +1823,7 @@
               manual_count: dayManual,
               has_active_shift: dayHasActive,
               components: dayComps,
+              issues: dayIssues,
               entries: matchedEntries,
             }));
 
@@ -1789,6 +1840,12 @@
             hours: minutesToFactHours(c.minutes),
             percent: 100,
           }));
+          summary.by_issue = Object.values(issueAgg)
+            .map((iss) => Object.assign({}, iss, {
+              hours: minutesToFactHours(iss.minutes),
+              percent: summary.allocated_minutes > 0 ? Math.round((iss.minutes * 100) / summary.allocated_minutes) : 0,
+            }))
+            .sort((a, b) => (b.minutes || 0) - (a.minutes || 0));
           return { summary, days: outDays };
         }, [history, compFilter]);
 
@@ -1808,6 +1865,16 @@
           });
         };
 
+        const renderIssueStatusBadge = (status) => {
+          const st = String(status || "").toUpperCase();
+          if (!st) return null;
+          let cls = "kpb-badge";
+          if (st === "DONE") cls = "kpb-badge kpb-badge-ok";
+          else if (st === "ON_REVIEW") cls = "kpb-badge kpb-badge-warn";
+          else if (st === "IN_PROGRESS") cls = "kpb-badge kpb-badge-info";
+          return h("span", { className: cls, title: st === "DONE" ? "Задача завершена — часы доступны к коммиту в Благоросте" : "Часы станут доступны к коммиту после перевода задачи в DONE" }, st);
+        };
+
         const renderSyncBadge = (alloc) => {
           if (alloc.pending) {
             return h("span", { className: "kpb-badge kpb-badge-info", title: "Смена ещё идёт — время начислится после остановки или автостопа" }, "● Прогноз");
@@ -1815,22 +1882,86 @@
           if (alloc.synced_to_blago) {
             return h("span", { className: "kpb-badge kpb-badge-ok", title: "Фактические часы отправлены в Благорост (blago push)" }, "✓ В Благоросте");
           }
+          const compOptions = issueOptions.filter((o) => !alloc.component_blago_id || o.component_id === alloc.component_blago_id);
+          const pickedIssue = assignIssueByLog[alloc.log_id] || alloc.blago_issue_id || (compOptions[0] && compOptions[0].id) || "";
+          const needsIssuePick = !alloc.blago_issue_id && compOptions.length > 0;
           return h(
             "div",
             { className: "kpb-row", style: { gap: "0.3rem", flexWrap: "nowrap" } },
-            h("span", { className: "kpb-badge kpb-badge-err", title: "Запись сохранена локально, но не отправлена в Благорост" }, "⏳ Не отправлено"),
+            h("span", { className: "kpb-badge kpb-badge-err", title: alloc.blago_issue_id ? "Запись сохранена локально, но не отправлена в Благорост" : "Для записи не определена задача Благороста — выберите задачу и отправьте" }, alloc.blago_issue_id ? "⏳ Не отправлено" : "⏳ Выберите задачу"),
+            needsIssuePick && alloc.log_id
+              ? h(
+                  "select",
+                  {
+                    className: "kpb-select",
+                    style: { width: "170px", padding: "0.18rem 0.35rem", fontSize: "0.72rem" },
+                    value: pickedIssue,
+                    onChange: (e) => setAssignIssueByLog((prev) => Object.assign({}, prev, { [alloc.log_id]: e.target.value })),
+                  },
+                  compOptions.map((o) => h("option", { key: o.id, value: o.id }, `${o.id} · ${o.title}`))
+                )
+              : null,
             alloc.log_id
               ? h(
                   "button",
                   {
                     type: "button",
                     className: "kpb-btn kpb-btn-sm",
-                    disabled: retryingId === alloc.log_id,
-                    onClick: () => handleRetrySync(alloc.log_id),
+                    disabled: retryingId === alloc.log_id || (!alloc.blago_issue_id && !pickedIssue),
+                    onClick: () => handleRetrySync(alloc.log_id, needsIssuePick ? pickedIssue : alloc.blago_issue_id),
                   },
-                  retryingId === alloc.log_id ? "Отправка..." : "Повторить"
+                  retryingId === alloc.log_id ? "Отправка..." : (needsIssuePick ? "Отправить" : "Повторить")
                 )
               : null
+          );
+        };
+
+        const renderIssueCell = (issueId, issueTitle, compId, compTitle, projTitle, showCompFilterBtn) => {
+          const compLabel = `#${compId}${compTitle ? ` ${compTitle}` : ""}`;
+          return h(
+            "div",
+            { style: { minWidth: 0, display: "flex", flexDirection: "column", gap: "0.12rem" } },
+            h(
+              "div",
+              { className: "kpb-row", style: { gap: "0.35rem", minWidth: 0 } },
+              issueId
+                ? h("span", { className: "kpb-badge", style: { fontFamily: "monospace", flexShrink: 0 } }, issueId)
+                : h("span", { className: "kpb-badge kpb-badge-warn", style: { flexShrink: 0 } }, "Без задачи"),
+              h(
+                "span",
+                { style: { fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, title: issueTitle || compLabel },
+                issueTitle || (issueId ? issueId : `События без привязанной задачи (${compLabel})`)
+              )
+            ),
+            h(
+              "div",
+              { style: { fontSize: "0.7rem", color: "var(--muted-foreground)", display: "flex", gap: "0.35rem", alignItems: "center" } },
+              showCompFilterBtn
+                ? h(
+                    "button",
+                    {
+                      type: "button",
+                      className: "kpb-hist-link",
+                      style: { fontSize: "0.7rem", color: "var(--muted-foreground)", fontWeight: 400 },
+                      onClick: () => setCompFilter(compId),
+                      title: "Отфильтровать дни по этому компоненту",
+                    },
+                    compLabel
+                  )
+                : onSelectComponent
+                  ? h(
+                      "button",
+                      {
+                        type: "button",
+                        className: "kpb-hist-link",
+                        style: { fontSize: "0.7rem", color: "var(--muted-foreground)", fontWeight: 400 },
+                        onClick: () => onSelectComponent(compId),
+                      },
+                      compLabel
+                    )
+                  : h("span", null, compLabel),
+              projTitle ? h("span", null, `· ${projTitle}`) : null
+            )
           );
         };
 
@@ -1957,42 +2088,33 @@
                     )
                   )
                 ),
-                // Period totals by component (when unfiltered)
-                !compFilter && allComponents.length > 0
+                // Period totals by Blagorost issue
+                (summary.by_issue || []).length > 0
                   ? h(
                       "div",
                       { className: "kpb-card", style: { padding: "0.75rem 0.9rem", display: "flex", flexDirection: "column", gap: "0.45rem" } },
                       h(
                         "div",
                         { className: "kpb-row", style: { justifyContent: "space-between" } },
-                        h("strong", { style: { fontSize: "0.8125rem" } }, "Итог периода по компонентам и задачам Благороста"),
-                        h("span", { style: { fontSize: "0.72rem", color: "var(--muted-foreground)" } }, "Клик по компоненту фильтрует дни")
+                        h("strong", { style: { fontSize: "0.8125rem" } }, "Итог периода по задачам Благороста"),
+                        h("span", { style: { fontSize: "0.72rem", color: "var(--muted-foreground)" } }, "Клик по компоненту фильтрует дни · зелёный статус DONE = часы готовы к коммиту")
                       ),
                       h(
                         "div",
                         { style: { display: "flex", flexDirection: "column", gap: "0.3rem" } },
-                        allComponents.map((c) =>
+                        (summary.by_issue || []).map((iss, iIdx) =>
                           h(
                             "div",
                             {
-                              key: c.component_blago_id,
+                              key: iss.blago_issue_id || `unassigned-${iss.component_blago_id}-${iIdx}`,
                               className: "kpb-row",
-                              style: { justifyContent: "space-between", fontSize: "0.8rem", padding: "0.2rem 0", borderTop: "1px solid var(--border)" },
+                              style: { justifyContent: "space-between", fontSize: "0.8rem", padding: "0.25rem 0", borderTop: "1px solid var(--border)" },
                             },
                             h(
                               "div",
-                              { className: "kpb-row", style: { gap: "0.45rem", minWidth: 0, flex: 1 } },
-                              h(
-                                "button",
-                                {
-                                  type: "button",
-                                  className: "kpb-hist-link",
-                                  onClick: () => setCompFilter(c.component_blago_id),
-                                  title: "Показать дни только по этому компоненту",
-                                },
-                                `#${c.component_blago_id}${c.component_title ? ` ${c.component_title}` : ""}`
-                              ),
-                              c.blago_issue_id ? h("span", { className: "kpb-badge", style: { fontFamily: "monospace" } }, c.blago_issue_id) : null
+                              { className: "kpb-row", style: { gap: "0.45rem", minWidth: 0, flex: 1, flexWrap: "nowrap" } },
+                              renderIssueCell(iss.blago_issue_id, iss.blago_issue_title, iss.component_blago_id, iss.component_title, "", !compFilter),
+                              renderIssueStatusBadge(iss.blago_issue_status)
                             ),
                             h(
                               "div",
@@ -2000,14 +2122,14 @@
                               h(
                                 "span",
                                 { className: "kpb-hist-bar" },
-                                h("span", { className: "kpb-hist-bar-fill", style: { width: `${Math.min(100, Math.max(2, c.percent || 0))}%` } })
+                                h("span", { className: "kpb-hist-bar-fill", style: { width: `${Math.min(100, Math.max(2, iss.percent || 0))}%` } })
                               ),
-                              h("span", { style: { color: "var(--muted-foreground)", width: "36px", textAlign: "right", fontSize: "0.74rem" } }, `${c.percent || 0}%`),
-                              h("strong", { style: { minWidth: "74px", textAlign: "right" } }, formatDurationRU(c.minutes)),
-                              h("span", { style: { color: "var(--muted-foreground)", minWidth: "52px", textAlign: "right", fontSize: "0.74rem" } }, formatHours(c.minutes)),
-                              c.unsynced_count > 0
-                                ? h("span", { className: "kpb-badge kpb-badge-err" }, `⏳ ${c.unsynced_count}`)
-                                : c.has_pending && c.synced_minutes === 0
+                              h("span", { style: { color: "var(--muted-foreground)", width: "36px", textAlign: "right", fontSize: "0.74rem" } }, `${iss.percent || 0}%`),
+                              h("strong", { style: { minWidth: "74px", textAlign: "right" } }, formatDurationRU(iss.minutes)),
+                              h("span", { style: { color: "var(--muted-foreground)", minWidth: "52px", textAlign: "right", fontSize: "0.74rem" } }, formatHours(iss.minutes)),
+                              iss.unsynced_count > 0
+                                ? h("span", { className: "kpb-badge kpb-badge-err" }, `⏳ ${iss.unsynced_count}`)
+                                : iss.has_pending && iss.synced_minutes === 0
                                   ? h("span", { className: "kpb-badge kpb-badge-info" }, "●")
                                   : h("span", { className: "kpb-badge kpb-badge-ok" }, "✓")
                             )
@@ -2077,12 +2199,12 @@
                             )
                           )
                         ),
-                        // Summary by component/task for this day
-                        (day.components || []).length === 0
+                        // Summary by Blagorost issue for this day
+                        (day.issues || []).length === 0
                           ? h(
                               "div",
                               { style: { padding: "0.65rem 0.9rem", fontSize: "0.8rem", color: "var(--muted-foreground)" } },
-                              "Активности по компонентам за этот день не было — время не распределялось."
+                              "Активности по задачам за этот день не было — время не распределялось."
                             )
                           : h(
                               "table",
@@ -2093,27 +2215,25 @@
                                 h(
                                   "tr",
                                   null,
-                                  h("th", null, "Компонент"),
-                                  h("th", null, "Задача"),
+                                  h("th", null, "Задача Благороста"),
+                                  h("th", null, "Статус"),
                                   h("th", null, "Активность"),
                                   h("th", { style: { textAlign: "right" } }, "Начислено"),
-                                  h("th", { style: { textAlign: "right" } }, "Статус")
+                                  h("th", { style: { textAlign: "right" } }, "Отправка")
                                 )
                               ),
                               h(
                                 "tbody",
                                 null,
-                                (day.components || []).map((c) =>
+                                (day.issues || []).map((iss, iIdx) =>
                                   h(
                                     "tr",
-                                    { key: c.component_blago_id },
-                                    h("td", null, renderCompTitle(c.component_blago_id, c.component_title, c.project_title)),
+                                    { key: iss.blago_issue_id || `day-unassigned-${iss.component_blago_id}-${iIdx}` },
+                                    h("td", null, renderIssueCell(iss.blago_issue_id, iss.blago_issue_title, iss.component_blago_id, iss.component_title, iss.project_title, false)),
                                     h(
                                       "td",
-                                      { style: { fontFamily: "monospace", whiteSpace: "nowrap" } },
-                                      c.blago_issue_id
-                                        ? h("span", { className: "kpb-badge", style: { fontFamily: "monospace" } }, c.blago_issue_id)
-                                        : h("span", { style: { color: "var(--muted-foreground)" } }, "—")
+                                      { style: { whiteSpace: "nowrap" } },
+                                      renderIssueStatusBadge(iss.blago_issue_status) || h("span", { style: { color: "var(--muted-foreground)" } }, "—")
                                     ),
                                     h(
                                       "td",
@@ -2124,29 +2244,29 @@
                                         h(
                                           "span",
                                           { className: "kpb-hist-bar" },
-                                          h("span", { className: "kpb-hist-bar-fill", style: { width: `${Math.min(100, Math.max(2, c.percent || 0))}%` } })
+                                          h("span", { className: "kpb-hist-bar-fill", style: { width: `${Math.min(100, Math.max(2, iss.percent || 0))}%` } })
                                         ),
-                                        h("span", { style: { fontSize: "0.75rem" } }, `${c.percent || 0}%`),
-                                        c.events_count > 0
-                                          ? h("span", { style: { fontSize: "0.72rem", color: "var(--muted-foreground)" } }, `(${c.events_count} соб.)`)
+                                        h("span", { style: { fontSize: "0.75rem" } }, `${iss.percent || 0}%`),
+                                        iss.events_count > 0
+                                          ? h("span", { style: { fontSize: "0.72rem", color: "var(--muted-foreground)" } }, `(${iss.events_count} соб.)`)
                                           : null
                                       )
                                     ),
                                     h(
                                       "td",
                                       { style: { textAlign: "right", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" } },
-                                      h("strong", null, `${c.minutes} мин`),
-                                      h("span", { style: { color: "var(--muted-foreground)", marginLeft: "0.3rem", fontSize: "0.75rem" } }, `(${formatHours(c.minutes)})`)
+                                      h("strong", null, `${iss.minutes} мин`),
+                                      h("span", { style: { color: "var(--muted-foreground)", marginLeft: "0.3rem", fontSize: "0.75rem" } }, `(${formatHours(iss.minutes)})`)
                                     ),
                                     h(
                                       "td",
                                       { style: { textAlign: "right", whiteSpace: "nowrap" } },
-                                      c.unsynced_count > 0
-                                        ? h("span", { className: "kpb-badge kpb-badge-err" }, `⏳ Не отправлено (${c.unsynced_count})`)
-                                        : c.has_pending && c.synced_minutes === 0
+                                      iss.unsynced_count > 0
+                                        ? h("span", { className: "kpb-badge kpb-badge-err" }, `⏳ Не отправлено (${iss.unsynced_count})`)
+                                        : iss.has_pending && iss.synced_minutes === 0
                                           ? h("span", { className: "kpb-badge kpb-badge-info" }, "● Прогноз")
-                                          : c.has_pending
-                                            ? h("span", { className: "kpb-badge kpb-badge-ok" }, `✓ ${formatHours(c.synced_minutes)} + ●`)
+                                          : iss.has_pending
+                                            ? h("span", { className: "kpb-badge kpb-badge-ok" }, `✓ ${formatHours(iss.synced_minutes)} + ●`)
                                             : h("span", { className: "kpb-badge kpb-badge-ok" }, "✓ В Благоросте")
                                     )
                                   )
@@ -2182,8 +2302,8 @@
                                       "div",
                                       { style: { fontSize: "0.76rem", color: "var(--muted-foreground)" } },
                                       entry.active
-                                        ? "Активности по компонентам в этой смене пока нет."
-                                        : "Активности по компонентам не было — время не списывалось."
+                                        ? "Активности по задачам в этой смене пока нет."
+                                        : "Активности по задачам не было — время не списывалось."
                                     )
                                   : h(
                                       "div",
@@ -2191,14 +2311,14 @@
                                       (entry.allocations || []).map((a, aIdx) =>
                                         h(
                                           "div",
-                                          { key: a.log_id || `${entry.id}-${a.component_blago_id}-${aIdx}`, className: "kpb-hist-shift-alloc" },
+                                          { key: a.log_id || `${entry.id}-${a.blago_issue_id || a.component_blago_id}-${aIdx}`, className: "kpb-hist-shift-alloc" },
                                           h(
                                             "div",
-                                            { className: "kpb-row", style: { gap: "0.45rem", minWidth: 0, flex: 1 } },
-                                            renderCompTitle(a.component_blago_id, a.component_title, ""),
-                                            a.blago_issue_id ? h("span", { className: "kpb-badge", style: { fontFamily: "monospace" } }, a.blago_issue_id) : null,
+                                            { className: "kpb-row", style: { gap: "0.45rem", minWidth: 0, flex: 1, flexWrap: "nowrap" } },
+                                            renderIssueCell(a.blago_issue_id, a.blago_issue_title, a.component_blago_id, a.component_title, "", false),
+                                            renderIssueStatusBadge(a.blago_issue_status),
                                             a.events_count > 0
-                                              ? h("span", { style: { fontSize: "0.72rem", color: "var(--muted-foreground)" } }, `${a.events_count} соб. · ${a.percent || 0}%`)
+                                              ? h("span", { style: { fontSize: "0.72rem", color: "var(--muted-foreground)", whiteSpace: "nowrap" } }, `${a.events_count} соб. · ${a.percent || 0}%`)
                                               : null
                                           ),
                                           h(
@@ -2648,6 +2768,7 @@
         const [timeModal, setTimeModal] = useState(false);
         const [manualMins, setManualMins] = useState("30");
         const [manualNote, setManualNote] = useState("");
+        const [manualIssueId, setManualIssueId] = useState("");
 
         // Artifacts state (lazy-loaded full content)
         const [selArtifactId, setSelArtifactId] = useState("");
@@ -2939,16 +3060,21 @@
             host.toast.error("Укажите количество минут");
             return;
           }
+          if (!manualIssueId) {
+            host.toast.error("Выберите задачу Благороста");
+            return;
+          }
           try {
             const summary = await callAction("blago.time.manual", {
               component_id: selectedCompId,
+              issue_id: manualIssueId,
               minutes: mins,
               note: manualNote,
             });
             setCompData((prev) => (prev ? Object.assign({}, prev, { master_time_summary: summary }) : prev));
             setTimeModal(false);
             setManualNote("");
-            host.toast.success(`Добавлено ${mins} мин`);
+            host.toast.success(`Добавлено ${mins} мин в задачу ${manualIssueId}`);
           } catch (err) {
             host.toast.error(err.message || "Ошибка записи времени");
           }
@@ -3039,6 +3165,25 @@
         const timeSummary = compData && compData.master_time_summary;
         const timeLogs = (timeSummary && timeSummary.logs) || [];
         const totalMasterMins = (timeSummary && timeSummary.total_minutes) || 0;
+        const issueTimeMap = useMemo(() => {
+          const m = {};
+          ((timeSummary && timeSummary.by_issue) || []).forEach((it) => {
+            if (it && it.blago_issue_id) m[it.blago_issue_id] = it;
+          });
+          return m;
+        }, [timeSummary]);
+        const workIssuesForTime = useMemo(
+          () => issues.filter((iss) => !String(iss.title || "").includes("Управление производством") && !String(iss.title || "").includes("[MASTER]")),
+          [issues]
+        );
+        const openManualTimeModal = () => {
+          const preferred =
+            workIssuesForTime.find((i) => i.status === "IN_PROGRESS" || i.status === "ON_REVIEW") ||
+            workIssuesForTime.find((i) => i.status !== "DONE" && i.status !== "CANCELED") ||
+            workIssuesForTime[0];
+          setManualIssueId(preferred ? preferred.id : "");
+          setTimeModal(true);
+        };
 
         const masterBadgeEl = (() => {
           const badge = h(
@@ -3049,7 +3194,7 @@
               style: { cursor: "pointer", border: "1px solid var(--border)" },
               title: UI.Tooltip
                 ? undefined
-                : `Учтено по компоненту: ${totalMasterMins} мин (${formatHours(totalMasterMins)}). Нажмите, чтобы открыть историю.`,
+                : `Учтено по задачам компонента: ${totalMasterMins} мин (${formatHours(totalMasterMins)}). Нажмите, чтобы открыть историю.`,
               onClick: () => {
                 setHistoryInitCompId(comp ? comp.blago_id : "");
                 setViewMode("time_history");
@@ -3068,7 +3213,7 @@
               h("span", { style: { fontVariantNumeric: "tabular-nums" } }, `${totalMasterMins} мин (${formatHours(totalMasterMins)})`)
             ),
             recentLogs.length === 0
-              ? h("div", { style: { color: "var(--muted-foreground)" } }, "Записей времени по этому компоненту пока нет.")
+              ? h("div", { style: { color: "var(--muted-foreground)" } }, "Записей времени по задачам этого компонента пока нет.")
               : h(
                   "div",
                   { className: "kpb-timer-tip-list" },
@@ -3079,7 +3224,10 @@
                       h(
                         "span",
                         { className: "kpb-timer-tip-name" },
-                        `${formatShortTime(l.stopped_at || l.started_at)}${l.note ? ` · ${l.note}` : ""}`
+                        [
+                          l.blago_issue_id || "без задачи",
+                          l.blago_issue_title || l.note || formatShortTime(l.stopped_at || l.started_at),
+                        ].filter(Boolean).join(" · ")
                       ),
                       h(
                         "span",
@@ -3093,9 +3241,7 @@
             h(
               "div",
               { className: "kpb-timer-tip-foot" },
-              timeSummary && timeSummary.master_time_issue_id
-                ? `Задача Благороста: ${timeSummary.master_time_issue_id} · Нажмите, чтобы открыть всю историю`
-                : "Нажмите, чтобы открыть историю распределения"
+              "Распределяется по рабочим задачам · Нажмите, чтобы открыть историю"
             )
           );
           return renderTooltip(badge, tip);
@@ -3277,7 +3423,7 @@
                       h("span", { className: "kpb-sep", "aria-hidden": "true" }),
                       // Master time summary + manual adjustment for this component
                       masterBadgeEl,
-                      h("button", { className: "kpb-btn kpb-btn-sm", title: "Добавить время Мастера вручную", onClick: () => setTimeModal(true) }, "+ Время"),
+                      h("button", { className: "kpb-btn kpb-btn-sm", title: "Добавить время Мастера вручную", onClick: openManualTimeModal }, "+ Время"),
                       // Primary Component -> Native Task CTA (show quick open only when exactly 1 active launch)
                       compTasks.length === 1
                         ? h(
@@ -3355,13 +3501,14 @@
                                   h(
                                     "thead",
                                     null,
-                                    h("tr", null, h("th", null, "ID"), h("th", null, "Задача"), h("th", null, "Статус"), h("th", null, "Действие"))
+                                    h("tr", null, h("th", null, "ID"), h("th", null, "Задача"), h("th", null, "Статус"), h("th", { style: { textAlign: "right" } }, "Время Мастера"), h("th", null, "Действие"))
                                   ),
                                   h(
                                     "tbody",
                                     null,
-                                    issues.map((iss) =>
-                                      h(
+                                    issues.map((iss) => {
+                                      const issTime = issueTimeMap[iss.id];
+                                      return h(
                                         "tr",
                                         { key: iss.id },
                                         h("td", { style: { fontFamily: "monospace", whiteSpace: "nowrap", cursor: "pointer" }, onClick: () => openIssueDetail(iss) }, iss.id),
@@ -3382,13 +3529,27 @@
                                         ),
                                         h(
                                           "td",
+                                          { style: { textAlign: "right", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" } },
+                                          issTime && issTime.minutes > 0
+                                            ? h(
+                                                "span",
+                                                {
+                                                  className: "kpb-badge " + (issTime.unsynced_count > 0 ? "kpb-badge-err" : "kpb-badge-ok"),
+                                                  title: issTime.unsynced_count > 0 ? `Не отправлено записей: ${issTime.unsynced_count}` : "Время Мастера отправлено в Благорост",
+                                                },
+                                                `${formatDurationRU(issTime.minutes)} (${formatHours(issTime.minutes)})`
+                                              )
+                                            : h("span", { style: { color: "var(--muted-foreground)" } }, "—")
+                                        ),
+                                        h(
+                                          "td",
                                           null,
                                           iss.subtask_id
                                             ? h("button", { className: "kpb-btn kpb-btn-sm", onClick: () => host.navigate(`/tasks/${iss.subtask_id}`) }, "Открыть →")
                                             : h("button", { className: "kpb-btn kpb-btn-sm", onClick: () => handleLaunchIssue(iss.id) }, "В работу →")
                                         )
-                                      )
-                                    )
+                                      );
+                                    })
                                   )
                                 )
                           )
@@ -3733,13 +3894,27 @@
                   "form",
                   { className: "kpb-modal", onClick: (e) => e.stopPropagation(), onSubmit: handleManualTime },
                   h("h3", { style: { margin: 0 } }, "Добавить время Мастера"),
+                  workIssuesForTime.length === 0
+                    ? h("div", { style: { color: "#ef4444", fontSize: "0.8rem" } }, "В этом компоненте нет рабочих задач Благороста. Сначала создайте задачу.")
+                    : h(
+                        "select",
+                        {
+                          className: "kpb-select",
+                          value: manualIssueId,
+                          onChange: (e) => setManualIssueId(e.target.value),
+                          required: true,
+                        },
+                        workIssuesForTime.map((iss) =>
+                          h("option", { key: iss.id, value: iss.id }, `${iss.id} · ${iss.title} (${iss.status || "TODO"})`)
+                        )
+                      ),
                   h("input", { className: "kpb-input", type: "number", min: 1, max: 1440, value: manualMins, onChange: (e) => setManualMins(e.target.value), placeholder: "Минуты", required: true }),
                   h("input", { className: "kpb-input", value: manualNote, onChange: (e) => setManualNote(e.target.value), placeholder: "Заметка (что сделали)" }),
                   h(
                     "div",
                     { className: "kpb-row", style: { justifyContent: "flex-end" } },
                     h("button", { type: "button", className: "kpb-btn", onClick: () => setTimeModal(false) }, "Отмена"),
-                    h("button", { type: "submit", className: "kpb-btn kpb-btn-primary" }, "Записать")
+                    h("button", { type: "submit", className: "kpb-btn kpb-btn-primary", disabled: workIssuesForTime.length === 0 || !manualIssueId }, "Записать")
                   )
                 )
               )
