@@ -17,17 +17,249 @@ import (
 
 type OpenComponentTaskRequest struct {
 	ComponentID  string   `json:"component_id"`
+	Op           string   `json:"op"` // "" (legacy direct create) | "prepare" | "bind"
 	Title        string   `json:"title"`
+	AutoTitle    bool     `json:"auto_title"`
+	Description  string   `json:"description"`
 	WorkflowID   string   `json:"workflow_id"`
 	RepoIDs      []string `json:"repo_ids"`
 	SyncSubtasks bool     `json:"sync_subtasks"`
 	StartAgent   bool     `json:"start_agent"`
+	TaskID       string   `json:"task_id"`
+	IssueID      string   `json:"issue_id"`
 }
 
 type OpenComponentTaskResult struct {
 	Task            *pluginsdk.Task `json:"task"`
 	Created         bool            `json:"created"`
 	SubtasksCreated int             `json:"subtasks_created"`
+}
+
+// PrepareComponentTaskResult carries the Blagorost binding for a native Kandev
+// task creation payload. The native dialog creates the task through the
+// first-party REST flow, so the plugin prepares the issue and metadata before
+// that submit and binds the returned task id afterwards.
+type PrepareComponentTaskResult struct {
+	IssueID          string         `json:"issue_id"`
+	TaskTitle        string         `json:"task_title"`
+	TaskDescription  string         `json:"task_description"`
+	Metadata         map[string]any `json:"metadata"`
+	ComponentBlagoID string         `json:"component_blago_id"`
+	ProjectBlagoID   string         `json:"project_blago_id"`
+	WorkflowID       string         `json:"workflow_id"`
+	WorkflowName     string         `json:"workflow_name,omitempty"`
+	RepositoryIDs    []string       `json:"repository_ids,omitempty"`
+	Warnings         []string       `json:"warnings,omitempty"`
+}
+
+type BindComponentTaskResult struct {
+	Status           string `json:"status"`
+	TaskID           string `json:"task_id"`
+	ComponentBlagoID string `json:"component_blago_id"`
+	IssueID          string `json:"issue_id,omitempty"`
+}
+
+// PrepareComponentTask creates the linked Blagorost issue for a native Kandev
+// task-create dialog submit and returns the enriched title/prompt/metadata.
+// The UI attaches this metadata to the native POST /api/v1/tasks payload, so
+// agent profile, model, executor, workflow and per-step profile overrides all
+// stay owned by the standard task-create flow.
+func (p *BlagoPlugin) PrepareComponentTask(ctx context.Context, userID, workspaceID string, req OpenComponentTaskRequest) (*PrepareComponentTaskResult, error) {
+	if _, err := p.CheckComponentAccess(ctx, userID, req.ComponentID); err != nil {
+		return nil, err
+	}
+	host := p.Host()
+	if host == nil {
+		return nil, errors.New("plugin host is not connected")
+	}
+	comp, err := p.store.GetComponent(ctx, req.ComponentID)
+	if err != nil || comp == nil {
+		return nil, fmt.Errorf("компонент #%s не найден", req.ComponentID)
+	}
+	proj, _ := p.store.GetProject(ctx, comp.ProjectBlagoID)
+
+	repoIDs := uniqueNonEmptyStrings(req.RepoIDs)
+	if len(repoIDs) > 0 {
+		if err := p.store.UpdateComponentRepos(ctx, comp.BlagoID, repoIDs); err == nil {
+			comp.RepoIDs = repoIDs
+		}
+	}
+
+	workflowID := strings.TrimSpace(req.WorkflowID)
+	wfName := ""
+	if workflowID == "" {
+		wf, werr := p.pickDefaultWorkflow(ctx, workspaceID, false)
+		if werr != nil {
+			return nil, werr
+		}
+		workflowID = wf.ID
+		wfName = wf.Name
+	} else {
+		wfName = p.resolveWorkflowName(ctx, workspaceID, workflowID)
+	}
+	projTitle := ""
+	if proj != nil {
+		projTitle = proj.Title
+	}
+	prompt := strings.TrimSpace(req.Description)
+	rawTitle := strings.TrimSpace(req.Title)
+	manualTitle := rawTitle != ""
+
+	warnings := make([]string, 0, 1)
+	linkedIssueID := ""
+	if manualTitle && !isFullReleaseWorkflowName(wfName) {
+		issueDesc := fmt.Sprintf("Задача компонента #%s «%s» (быстрая разработка).", comp.BlagoID, comp.Title)
+		if iid, _, ierr := p.CreateIssueInBlago(ctx, userID, workspaceID, comp.BlagoID, rawTitle, issueDesc, false, ""); ierr == nil && iid != "" {
+			linkedIssueID = iid
+		} else {
+			w := "не удалось создать задачу в Благоросте: "
+			if ierr != nil {
+				w += ierr.Error()
+			} else {
+				w += "пустой ID задачи"
+			}
+			warnings = append(warnings, w)
+			log.Printf("[blago-plugin] PrepareComponentTask(%s): %s", comp.BlagoID, w)
+		}
+	}
+
+	// An empty title keeps the plugin's agent-titling flow: the task starts with
+	// the neutral component title and the first message generates a clean
+	// Blagorost issue (title + business description) asynchronously.
+	taskTitle := truncateTaskTitle(fmt.Sprintf("[#%s] %s", comp.BlagoID, comp.Title))
+	if manualTitle {
+		taskTitle = formatTaskTitleWithIssue(comp.BlagoID, linkedIssueID, rawTitle)
+	}
+	descParts := make([]string, 0, 3)
+	if linkedIssueID != "" {
+		descParts = append(descParts,
+			fmt.Sprintf("Задача Благороста **%s**.\nКоммиты оформлять в формате `[%s][@ant] <тип>: <действие> — <зачем>`.", linkedIssueID, linkedIssueID),
+		)
+	}
+	if prompt != "" {
+		descParts = append(descParts, prompt)
+	}
+	descParts = append(descParts, buildComponentTaskDescription(comp, projTitle, ""))
+	taskDescription := strings.Join(descParts, "\n\n")
+
+	meta := map[string]any{
+		"blago_kind":         "component",
+		"blago_component_id": comp.BlagoID,
+		"blago_project_id":   comp.ProjectBlagoID,
+	}
+	if linkedIssueID != "" {
+		meta["blago_issue_id"] = linkedIssueID
+	}
+	if len(repoIDs) > 0 {
+		meta["blago_repo_ids"] = repoIDs
+	}
+	fullMetadata := map[string]any{
+		"source":                     "plugin:kandev-plugin-blago",
+		"plugin:kandev-plugin-blago": meta,
+	}
+	return &PrepareComponentTaskResult{
+		IssueID:          linkedIssueID,
+		TaskTitle:        taskTitle,
+		TaskDescription:  taskDescription,
+		Metadata:         fullMetadata,
+		ComponentBlagoID: comp.BlagoID,
+		ProjectBlagoID:   comp.ProjectBlagoID,
+		WorkflowID:       workflowID,
+		WorkflowName:     wfName,
+		RepositoryIDs:    repoIDs,
+		Warnings:         warnings,
+	}, nil
+}
+
+// BindComponentTask links the already-created native task to the component
+// and Blagorost issue, then records the launch activity for Master time
+// accounting. It is idempotent for retried submits of the same task id.
+func (p *BlagoPlugin) BindComponentTask(ctx context.Context, userID, workspaceID string, req OpenComponentTaskRequest) (*BindComponentTaskResult, error) {
+	if _, err := p.CheckComponentAccess(ctx, userID, req.ComponentID); err != nil {
+		return nil, err
+	}
+	host := p.Host()
+	if host == nil {
+		return nil, errors.New("plugin host is not connected")
+	}
+	comp, err := p.store.GetComponent(ctx, req.ComponentID)
+	if err != nil || comp == nil {
+		return nil, fmt.Errorf("компонент #%s не найден", req.ComponentID)
+	}
+	taskID := strings.TrimSpace(req.TaskID)
+	if taskID == "" {
+		return nil, errors.New("task_id обязателен")
+	}
+	task, err := host.Tasks().Get(ctx, taskID)
+	if err != nil || task == nil {
+		if err == nil {
+			err = errors.New("задача не найдена")
+		}
+		return nil, fmt.Errorf("задача %s: %w", taskID, err)
+	}
+	repoIDs := uniqueNonEmptyStrings(req.RepoIDs)
+	if len(repoIDs) > 0 {
+		if err := p.store.UpdateComponentRepos(ctx, comp.BlagoID, repoIDs); err == nil {
+			comp.RepoIDs = repoIDs
+		}
+	}
+	if err := p.store.UpdateComponentRootTask(ctx, comp.BlagoID, taskID); err != nil {
+		return nil, err
+	}
+	_ = p.store.AddComponentTask(ctx, ComponentTask{
+		TaskID:           taskID,
+		ComponentBlagoID: comp.BlagoID,
+		Title:            task.Title,
+		WorkflowID:       task.WorkflowID,
+	})
+	if err := p.store.UpsertTaskLink(ctx, TaskLink{
+		Kind:    "component",
+		BlagoID: comp.BlagoID,
+		TaskID:  taskID,
+	}); err != nil {
+		return nil, err
+	}
+	issueID := strings.TrimSpace(req.IssueID)
+	if issueID == "" {
+		issueID = extractIssueIDFromMetadata(task.Metadata)
+	}
+	if issueID == "" {
+		if ids := extractIssueIDsFromTitle(task.Title); len(ids) > 0 {
+			issueID = ids[0]
+		}
+	}
+	if issueID != "" {
+		_ = p.store.UpsertTaskLink(ctx, TaskLink{
+			Kind:    "issue",
+			BlagoID: issueID,
+			TaskID:  taskID,
+		})
+		_ = p.store.BindActiveShiftTaskActivityIssue(ctx, taskID, issueID)
+	}
+	p.RecordGlobalShiftTaskActivity(ctx, comp.BlagoID, taskID, issueID)
+	if issueID == "" && strings.TrimSpace(req.Description) != "" {
+		p.scheduleAutoTitle(comp.BlagoID, taskID, strings.TrimSpace(req.Description))
+	}
+	return &BindComponentTaskResult{
+		Status:           "ok",
+		TaskID:           taskID,
+		ComponentBlagoID: comp.BlagoID,
+		IssueID:          issueID,
+	}, nil
+}
+
+func uniqueNonEmptyStrings(raw []string) []string {
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		value := strings.TrimSpace(item)
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	return out
 }
 
 type LaunchIssueSubtaskRequest struct {
@@ -1585,11 +1817,19 @@ func (p *BlagoPlugin) HandleTaskEvent(ctx context.Context, ev *pluginsdk.Event) 
 	if activityIssueID == "" {
 		if meta, ok := ev.Payload["metadata"].(map[string]any); ok {
 			activityIssueID = extractIssueIDFromMetadata(meta)
+			if activityCompID == "" {
+				activityCompID = extractComponentIDFromMetadata(meta)
+			}
 		}
-		if activityIssueID == "" {
+		if activityIssueID == "" || activityCompID == "" {
 			if taskObj, ok := ev.Payload["task"].(map[string]any); ok {
 				if meta, okM := taskObj["metadata"].(map[string]any); okM {
-					activityIssueID = extractIssueIDFromMetadata(meta)
+					if activityIssueID == "" {
+						activityIssueID = extractIssueIDFromMetadata(meta)
+					}
+					if activityCompID == "" {
+						activityCompID = extractComponentIDFromMetadata(meta)
+					}
 				}
 				if activityIssueID == "" {
 					if ids := extractIssueIDsFromTitle(firstString(taskObj, "title")); len(ids) > 0 {
@@ -1837,6 +2077,19 @@ func extractIssueIDFromMetadata(meta map[string]any) string {
 		if id := firstString(nested, "blago_issue_id"); id != "" {
 			return id
 		}
+	}
+	return ""
+}
+
+func extractComponentIDFromMetadata(meta map[string]any) string {
+	if len(meta) == 0 {
+		return ""
+	}
+	if id := firstString(meta, "blago_component_id"); id != "" {
+		return id
+	}
+	if nested, ok := meta["plugin:kandev-plugin-blago"].(map[string]any); ok {
+		return firstString(nested, "blago_component_id")
 	}
 	return ""
 }

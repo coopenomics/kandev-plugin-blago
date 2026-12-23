@@ -929,7 +929,7 @@
 
       const React = host.React;
       const h = React.createElement;
-      const { useState, useEffect, useCallback, useMemo } = React;
+      const { useState, useEffect, useCallback, useMemo, useRef } = React;
       const UI = host.ui || {};
 
       function getWsId() {
@@ -941,6 +941,19 @@
         return host.api.invokeAction(key, {
           workspaceId: wsId,
           body: body || {},
+        });
+      }
+
+      function makeUUID() {
+        try {
+          if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+            return crypto.randomUUID();
+          }
+        } catch (_) {}
+        return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+          const r = (Math.random() * 16) | 0;
+          const v = c === "x" ? r : (r & 0x3) | 0x8;
+          return v.toString(16);
         });
       }
 
@@ -2754,12 +2767,15 @@
 
         // Open component task modal
         const [openModal, setOpenModal] = useState(false);
+        const [launchComp, setLaunchComp] = useState(null);
         const [launchTitle, setLaunchTitle] = useState("");
         const [wfId, setWfId] = useState("");
         const [selRepos, setSelRepos] = useState([]);
         const [syncSubs, setSyncSubs] = useState(false);
         const [startAgent, setStartAgent] = useState(false);
         const [openBusy, setOpenBusy] = useState(false);
+        const nativePreparedRef = useRef(null);
+        const nativeLaunchExternalIdRef = useRef("");
 
         // Pick parent task modal when launching an issue with 2+ active component tasks
         const [pickParentIssueId, setPickParentIssueId] = useState("");
@@ -2959,14 +2975,127 @@
 
         const openWorkModal = () => {
           if (!compData || !compData.component) return;
+          const compSnapshot = compData.component;
           const wfs = catalog.workflows || [];
           const fastWf = wfs.find((w) => (w.Name || w.name || "").toLowerCase().includes("быстрая")) || wfs[0];
           setWfId(fastWf ? (fastWf.ID || fastWf.id) : "");
           setLaunchTitle("");
           const validRepoIds = new Set((catalog.repositories || []).map((r) => r.ID || r.id));
-          const savedRepos = (compData.component.repo_ids || []).filter((rid) => validRepoIds.size === 0 || validRepoIds.has(rid));
+          const savedRepos = (compSnapshot.repo_ids || []).filter((rid) => validRepoIds.size === 0 || validRepoIds.has(rid));
           setSelRepos(savedRepos);
+          setLaunchComp(compSnapshot);
+          nativePreparedRef.current = null;
+          nativeLaunchExternalIdRef.current = "plugin-blago/" + makeUUID();
           setOpenModal(true);
+        };
+
+        const createTaskViaBlago = useCallback(async (payload) => {
+          const comp = launchComp;
+          if (!comp) throw new Error("Компонент не выбран");
+          const repositories = Array.isArray(payload && payload.repositories) ? payload.repositories : [];
+          const repoIds = [];
+          for (const repo of repositories) {
+            const rid = repo && (repo.repository_id || repo.repositoryId);
+            if (rid && !repoIds.includes(rid)) repoIds.push(rid);
+          }
+          const prepareBody = {
+            op: "prepare",
+            component_id: comp.blago_id,
+            title: (payload && payload.title ? String(payload.title) : "").trim(),
+            auto_title: !!(payload && payload.auto_title),
+            description: payload && payload.description ? String(payload.description) : "",
+            workflow_id: (payload && payload.workflow_id) || "",
+            repo_ids: repoIds,
+          };
+          const cacheKey = JSON.stringify([
+            prepareBody.component_id,
+            prepareBody.title,
+            prepareBody.auto_title,
+            prepareBody.description,
+            prepareBody.workflow_id,
+            repoIds,
+          ]);
+          let prepared = nativePreparedRef.current && nativePreparedRef.current.key === cacheKey
+            ? nativePreparedRef.current.result
+            : null;
+          if (!prepared) {
+            prepared = await callAction("blago.component.open_task", prepareBody);
+            nativePreparedRef.current = { key: cacheKey, result: prepared };
+            if (prepared && Array.isArray(prepared.warnings)) {
+              prepared.warnings.forEach((warning) => host.toast.info(warning));
+            }
+          }
+          const metadata = Object.assign({}, (payload && payload.metadata) || {}, (prepared && prepared.metadata) || {});
+          const externalId = (payload && payload.external_id) || nativeLaunchExternalIdRef.current || ("plugin-blago/" + makeUUID());
+          const enrichedPayload = Object.assign({}, payload, {
+            title: prepared && prepared.task_title ? prepared.task_title : (payload && payload.title) || "",
+            auto_title: false,
+            description: prepared && prepared.task_description ? prepared.task_description : (payload && payload.description) || "",
+            metadata: metadata,
+            external_id: externalId,
+          });
+          const baseUrl = (host.api && host.api.baseUrl) || "";
+          const taskUrl = (baseUrl ? baseUrl.replace(/\/$/, "") : "") + "/api/v1/tasks";
+          const response = await fetch(taskUrl, {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(enrichedPayload),
+          });
+          const rawText = await response.text();
+          let data = null;
+          if (rawText) {
+            try {
+              data = JSON.parse(rawText);
+            } catch (_) {
+              data = null;
+            }
+          }
+          if (!response.ok) {
+            let detail = "";
+            if (data) {
+              if (typeof data.error === "string") detail = data.error;
+              else if (typeof data.message === "string") detail = data.message;
+              else detail = JSON.stringify(data);
+            }
+            throw new Error(detail || `Не удалось создать задачу (HTTP ${response.status})`);
+          }
+          if (!data) throw new Error("Сервер не вернул данные созданной задачи");
+          const taskId = data.id || data.task_id || (data.task && (data.task.id || data.task.ID));
+          if (!taskId) throw new Error("Сервер не вернул ID созданной задачи");
+          try {
+            await callAction("blago.component.open_task", {
+              op: "bind",
+              component_id: comp.blago_id,
+              task_id: taskId,
+              issue_id: (prepared && prepared.issue_id) || "",
+              workflow_id: enrichedPayload.workflow_id || "",
+              description: (payload && payload.description ? String(payload.description) : ""),
+              repo_ids: repoIds,
+            });
+            host.toast.success(
+              prepared && prepared.issue_id
+                ? `Задача создана · ${prepared.issue_id}`
+                : "Задача компонента создана"
+            );
+          } catch (linkErr) {
+            host.toast.error("Задача создана, но связь с Благоростом не сохранена: " + (linkErr.message || linkErr));
+          }
+          return data;
+        }, [launchComp]);
+
+        const handleNativeOpenChange = (nextOpen) => {
+          setOpenModal(!!nextOpen);
+          if (!nextOpen) nativePreparedRef.current = null;
+        };
+
+        const handleNativeCreated = (task) => {
+          const taskId = task && (task.id || task.ID);
+          if (taskId) {
+            setTimeout(() => host.navigate(`/tasks/${taskId}`), 0);
+          } else if (launchComp) {
+            loadComponent(launchComp.blago_id);
+          }
         };
 
         const submitOpenTask = async () => {
@@ -3242,6 +3371,14 @@
           );
           return renderTooltip(badge, tip);
         })();
+
+        const creationCtx = openModal && host.context && typeof host.context.getTaskCreationContext === "function"
+          ? host.context.getTaskCreationContext(getWsId())
+          : null;
+        const validRepoIdSet = new Set((catalog.repositories || []).map((r) => r.ID || r.id));
+        const nativeInitialRepos = ((launchComp && launchComp.repo_ids) || [])
+          .filter((rid) => validRepoIdSet.size === 0 || validRepoIdSet.has(rid))
+          .map((rid) => ({ repository_id: rid }));
 
         return h(
           "div",
@@ -3698,8 +3835,8 @@
                   )
                 )
           ),
-          // Open Component Task Modal
-          openModal
+          // Open Component Task Modal (fallback for hosts without the native dialog)
+          openModal && !UI.TaskCreateDialog
             ? h(
                 "div",
                 { className: "kpb-modal-backdrop", onClick: () => setOpenModal(false) },
@@ -3942,6 +4079,28 @@
                   )
                 )
               )
+            : null,
+          // Native Kandev task-create dialog: provider/model, executor, workflow
+          // and per-step agent overrides stay owned by the standard flow.
+          openModal && UI.TaskCreateDialog && launchComp
+            ? h(UI.TaskCreateDialog, {
+                open: openModal,
+                onOpenChange: handleNativeOpenChange,
+                mode: "create",
+                workspaceId: getWsId() || null,
+                workflowId: wfId || (creationCtx ? creationCtx.workflowId : null),
+                defaultStepId: creationCtx ? creationCtx.defaultStepId : null,
+                steps: creationCtx && Array.isArray(creationCtx.steps) ? creationCtx.steps : [],
+                initialValues: { repositories: nativeInitialRepos },
+                createTask: createTaskViaBlago,
+                onSuccess: handleNativeCreated,
+                aboveDescriptionSlot: h(
+                  "div",
+                  { style: { fontSize: "0.75rem", color: "var(--muted-foreground)" } },
+                  `Компонент #${launchComp.blago_id} — ${launchComp.title}`
+                ),
+                descriptionPlaceholder: "Опишите задачу для агента...",
+              })
             : null
         );
       }

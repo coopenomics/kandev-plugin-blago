@@ -931,3 +931,283 @@ func TestFallbackDescriptionFromMessage_CleanBoundary(t *testing.T) {
 		t.Fatalf("fallbackDescriptionFromMessage() = %q, want %q", got, want)
 	}
 }
+
+type pluginTestHost struct {
+	pluginsdk.UnimplementedHostData
+	tasks     map[string]pluginsdk.Task
+	workflows []pluginsdk.Workflow
+}
+
+func (h *pluginTestHost) GetState(context.Context, string, string, string) (map[string]any, bool, error) {
+	return nil, false, nil
+}
+func (h *pluginTestHost) SetState(context.Context, string, string, string, map[string]any) error {
+	return nil
+}
+func (h *pluginTestHost) DeleteState(context.Context, string, string, string) error { return nil }
+func (h *pluginTestHost) ListState(context.Context, string, string) ([]pluginsdk.StateEntry, error) {
+	return nil, nil
+}
+func (h *pluginTestHost) GetConfig(context.Context) (map[string]any, error) { return nil, nil }
+func (h *pluginTestHost) RevealSecret(context.Context, string) (string, error) {
+	return "", nil
+}
+func (h *pluginTestHost) GetSecret(context.Context, string) (string, bool, error) {
+	return "", false, nil
+}
+func (h *pluginTestHost) SetSecret(context.Context, string, string) error { return nil }
+func (h *pluginTestHost) DeleteSecret(context.Context, string) error      { return nil }
+func (h *pluginTestHost) EmitEvent(context.Context, string, map[string]any) error {
+	return nil
+}
+func (h *pluginTestHost) Tasks() pluginsdk.TaskReader { return pluginTestTaskReader{h} }
+func (h *pluginTestHost) Workflows() pluginsdk.WorkflowReader {
+	return pluginTestWorkflowReader{h}
+}
+
+type pluginTestTaskReader struct{ h *pluginTestHost }
+
+func (r pluginTestTaskReader) List(context.Context, pluginsdk.TaskFilter, pluginsdk.Page) ([]pluginsdk.Task, *pluginsdk.PageInfo, error) {
+	return nil, nil, errors.New("not implemented")
+}
+func (r pluginTestTaskReader) Get(_ context.Context, id string) (*pluginsdk.Task, error) {
+	task, ok := r.h.tasks[id]
+	if !ok {
+		return nil, errors.New("task not found")
+	}
+	copy := task
+	return &copy, nil
+}
+func (r pluginTestTaskReader) Create(context.Context, pluginsdk.CreateTaskInput) (*pluginsdk.Task, error) {
+	return nil, errors.New("not implemented")
+}
+func (r pluginTestTaskReader) Update(context.Context, pluginsdk.UpdateTaskInput) (*pluginsdk.Task, error) {
+	return nil, errors.New("not implemented")
+}
+func (r pluginTestTaskReader) Move(context.Context, pluginsdk.MoveTaskInput) (*pluginsdk.MoveTaskOutcome, error) {
+	return nil, errors.New("not implemented")
+}
+
+type pluginTestWorkflowReader struct{ h *pluginTestHost }
+
+func (r pluginTestWorkflowReader) List(context.Context, string, pluginsdk.Page) ([]pluginsdk.Workflow, *pluginsdk.PageInfo, error) {
+	return r.h.workflows, nil, nil
+}
+func (r pluginTestWorkflowReader) ListSteps(context.Context, string) ([]pluginsdk.WorkflowStep, error) {
+	return nil, nil
+}
+
+func setupComponentBridgeTest(t *testing.T, host *pluginTestHost) *BlagoPlugin {
+	t.Helper()
+	p, _, _, _ := setupTestPluginWithFakeBlago(t, `echo 5E3-77`, "IN_PROGRESS")
+	ctx := context.Background()
+	if err := p.store.UpdateUserAccess(ctx, "default-user", []string{"7"}, []string{"79"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.UpsertProject(ctx, Project{BlagoID: "7", Title: "Приложение Благорост"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.UpsertComponent(ctx, Component{
+		BlagoID:        "79",
+		ProjectBlagoID: "7",
+		Title:          "Конвейер разработки v1",
+		Description:    "Описание компонента.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p.SetHost(host)
+	return p
+}
+
+func TestPrepareComponentTask_FastDevCreatesIssueAndPrompt(t *testing.T) {
+	host := &pluginTestHost{workflows: []pluginsdk.Workflow{{
+		ID: "wf-fast", WorkspaceID: "ws-1", Name: "Быстрая разработка (Дев → Прод)",
+	}}}
+	p := setupComponentBridgeTest(t, host)
+	ctx := context.Background()
+
+	res, err := p.PrepareComponentTask(ctx, "default-user", "ws-1", OpenComponentTaskRequest{
+		ComponentID: "79",
+		Op:          "prepare",
+		Title:       "Выбор провайдера модели",
+		Description: "Слушай, ну короче, нужно выбрать провайдера модели при создании задачи",
+		WorkflowID:  "wf-fast",
+		RepoIDs:     []string{"repo-1", "repo-1", " "},
+	})
+	if err != nil {
+		t.Fatalf("PrepareComponentTask error: %v", err)
+	}
+	if res.IssueID != "5E3-77" {
+		t.Fatalf("issue id = %q, want 5E3-77", res.IssueID)
+	}
+	if res.TaskTitle != "[#79][5E3-77] Выбор провайдера модели" {
+		t.Fatalf("task title = %q, want formatted issue title", res.TaskTitle)
+	}
+	if !strings.Contains(res.TaskDescription, "Задача Благороста **5E3-77**.") ||
+		!strings.Contains(res.TaskDescription, "[5E3-77][@ant]") ||
+		!strings.Contains(res.TaskDescription, "Слушай, ну короче, нужно выбрать провайдера") ||
+		!strings.Contains(res.TaskDescription, "Компонент Благороста **#79") {
+		t.Fatalf("task description missing expected sections:\n%s", res.TaskDescription)
+	}
+	if res.Metadata["source"] != "plugin:kandev-plugin-blago" {
+		t.Fatalf("metadata source = %#v", res.Metadata["source"])
+	}
+	nested, _ := res.Metadata["plugin:kandev-plugin-blago"].(map[string]any)
+	if nested["blago_issue_id"] != "5E3-77" || nested["blago_component_id"] != "79" || nested["blago_project_id"] != "7" {
+		t.Fatalf("unexpected plugin metadata: %#v", nested)
+	}
+	comp, err := p.store.GetComponent(ctx, "79")
+	if err != nil || comp == nil {
+		t.Fatalf("GetComponent: %v", err)
+	}
+	if len(comp.RepoIDs) != 1 || comp.RepoIDs[0] != "repo-1" {
+		t.Fatalf("component repos = %#v, want [repo-1]", comp.RepoIDs)
+	}
+}
+
+func TestPrepareComponentTask_AutoTitleDefersIssueUntilFirstMessage(t *testing.T) {
+	host := &pluginTestHost{workflows: []pluginsdk.Workflow{{
+		ID: "wf-fast", WorkspaceID: "ws-1", Name: "Быстрая разработка (Дев → Прод)",
+	}}}
+	p, _, logs, _ := setupTestPluginWithFakeBlago(t, `echo SHOULD_NOT_RUN`, "IN_PROGRESS")
+	ctx := context.Background()
+	if err := p.store.UpdateUserAccess(ctx, "default-user", []string{"7"}, []string{"79"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.UpsertComponent(ctx, Component{
+		BlagoID: "79", ProjectBlagoID: "7", Title: "Конвейер разработки v1", Description: "Описание компонента.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p.SetHost(host)
+
+	res, err := p.PrepareComponentTask(ctx, "default-user", "ws-1", OpenComponentTaskRequest{
+		ComponentID: "79",
+		Op:          "prepare",
+		AutoTitle:   true,
+		Description: "Слушай, ну короче, нужно выбрать провайдера модели при создании задачи",
+		WorkflowID:  "wf-fast",
+		RepoIDs:     []string{"repo-1"},
+	})
+	if err != nil {
+		t.Fatalf("PrepareComponentTask error: %v", err)
+	}
+	if res.IssueID != "" {
+		t.Fatalf("auto-title mode should defer issue creation, got %q", res.IssueID)
+	}
+	if res.TaskTitle != "[#79] Конвейер разработки v1" {
+		t.Fatalf("auto-title task title = %q", res.TaskTitle)
+	}
+	if !strings.Contains(res.TaskDescription, "Слушай, ну короче, нужно выбрать провайдера") ||
+		!strings.Contains(res.TaskDescription, "Компонент Благороста **#79") {
+		t.Fatalf("auto-title task description missing prompt or component brief:\n%s", res.TaskDescription)
+	}
+	if strings.Contains(res.TaskDescription, "Задача Благороста") {
+		t.Fatalf("auto-title description should not pre-claim issue id:\n%s", res.TaskDescription)
+	}
+	rawLog, _ := os.ReadFile(logs)
+	if strings.Contains(string(rawLog), "create issue") || strings.Contains(string(rawLog), "SHOULD_NOT_RUN") {
+		t.Fatalf("auto-title mode must not create issue synchronously, log:\n%s", string(rawLog))
+	}
+}
+
+func TestPrepareComponentTask_FullReleaseSkipsIssueCreation(t *testing.T) {
+	host := &pluginTestHost{workflows: []pluginsdk.Workflow{{
+		ID: "wf-full", WorkspaceID: "ws-1", Name: "Полный релиз (BMAD → Прод)",
+	}}}
+	p, _, logs, _ := setupTestPluginWithFakeBlago(t, `echo SHOULD_NOT_RUN`, "IN_PROGRESS")
+	ctx := context.Background()
+	if err := p.store.UpdateUserAccess(ctx, "default-user", []string{"7"}, []string{"79"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.UpsertComponent(ctx, Component{BlagoID: "79", ProjectBlagoID: "7", Title: "Конвейер разработки v1"}); err != nil {
+		t.Fatal(err)
+	}
+	p.SetHost(host)
+	res, err := p.PrepareComponentTask(ctx, "default-user", "ws-1", OpenComponentTaskRequest{
+		ComponentID: "79",
+		Op:          "prepare",
+		Title:       "Подготовить полный релиз",
+		Description: "Сделай полный цикл",
+		WorkflowID:  "wf-full",
+		RepoIDs:     []string{"repo-1"},
+	})
+	if err != nil {
+		t.Fatalf("PrepareComponentTask error: %v", err)
+	}
+	if res.IssueID != "" {
+		t.Fatalf("full release should not create an issue immediately, got %q", res.IssueID)
+	}
+	if res.TaskTitle != "[#79] Подготовить полный релиз" {
+		t.Fatalf("task title = %q", res.TaskTitle)
+	}
+	if strings.Contains(res.TaskDescription, "Задача Благороста") {
+		t.Fatalf("full release description should not mention issue commit line:\n%s", res.TaskDescription)
+	}
+	rawLog, _ := os.ReadFile(logs)
+	if strings.Contains(string(rawLog), "create issue") || strings.Contains(string(rawLog), "SHOULD_NOT_RUN") {
+		t.Fatalf("full release must not call create issue, log:\n%s", string(rawLog))
+	}
+}
+
+func TestBindComponentTask_LinksTaskIssueAndComponent(t *testing.T) {
+	host := &pluginTestHost{
+		workflows: []pluginsdk.Workflow{{ID: "wf-fast", WorkspaceID: "ws-1", Name: "Быстрая разработка"}},
+		tasks: map[string]pluginsdk.Task{
+			"task-native-1": {
+				ID:             "task-native-1",
+				WorkspaceID:    "ws-1",
+				WorkflowID:     "wf-fast",
+				Title:          "[#79][5E3-77] Выбор провайдера",
+				WorkflowStepID: "step-1",
+				Metadata: map[string]any{
+					"plugin:kandev-plugin-blago": map[string]any{
+						"blago_component_id": "79",
+						"blago_issue_id":     "5E3-77",
+					},
+				},
+			},
+		},
+	}
+	p := setupComponentBridgeTest(t, host)
+	ctx := context.Background()
+
+	res, err := p.BindComponentTask(ctx, "default-user", "ws-1", OpenComponentTaskRequest{
+		ComponentID: "79",
+		Op:          "bind",
+		TaskID:      "task-native-1",
+		IssueID:     "5E3-77",
+		RepoIDs:     []string{"repo-1"},
+	})
+	if err != nil {
+		t.Fatalf("BindComponentTask error: %v", err)
+	}
+	if res.Status != "ok" || res.IssueID != "5E3-77" || res.ComponentBlagoID != "79" {
+		t.Fatalf("unexpected bind result: %+v", res)
+	}
+	compLink, err := p.store.GetTaskLink(ctx, "component", "79")
+	if err != nil || compLink.TaskID != "task-native-1" {
+		t.Fatalf("component link = %+v err=%v", compLink, err)
+	}
+	issueLink, err := p.store.GetTaskLink(ctx, "issue", "5E3-77")
+	if err != nil || issueLink.TaskID != "task-native-1" {
+		t.Fatalf("issue link = %+v err=%v", issueLink, err)
+	}
+	comp, _ := p.store.GetComponent(ctx, "79")
+	if comp == nil || comp.RootTaskID != "task-native-1" || len(comp.RepoIDs) != 1 || comp.RepoIDs[0] != "repo-1" {
+		t.Fatalf("component after bind = %+v", comp)
+	}
+	ct, err := p.store.GetComponentTaskByTaskID(ctx, "task-native-1")
+	if err != nil || ct == nil || ct.ComponentBlagoID != "79" {
+		t.Fatalf("component task = %+v err=%v", ct, err)
+	}
+	if _, err := p.BindComponentTask(ctx, "default-user", "ws-1", OpenComponentTaskRequest{
+		ComponentID: "79",
+		Op:          "bind",
+		TaskID:      "task-native-1",
+		IssueID:     "5E3-77",
+		RepoIDs:     []string{"repo-1"},
+	}); err != nil {
+		t.Fatalf("idempotent retry BindComponentTask error: %v", err)
+	}
+}
