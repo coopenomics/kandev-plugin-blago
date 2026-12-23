@@ -303,11 +303,26 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 	case "blago.component.open_task":
 		var openReq OpenComponentTaskRequest
 		_ = json.Unmarshal(req.Body, &openReq)
-		res, err := p.OpenOrCreateComponentTask(ctx, actorID, workspaceID, openReq)
-		if err != nil {
-			return jsonError(400, err.Error()), nil
+		switch strings.ToLower(strings.TrimSpace(openReq.Op)) {
+		case "prepare":
+			res, err := p.PrepareComponentTask(ctx, actorID, workspaceID, openReq)
+			if err != nil {
+				return jsonError(400, err.Error()), nil
+			}
+			return jsonOK(res), nil
+		case "bind":
+			res, err := p.BindComponentTask(ctx, actorID, workspaceID, openReq)
+			if err != nil {
+				return jsonError(400, err.Error()), nil
+			}
+			return jsonOK(res), nil
+		default:
+			res, err := p.OpenOrCreateComponentTask(ctx, actorID, workspaceID, openReq)
+			if err != nil {
+				return jsonError(400, err.Error()), nil
+			}
+			return jsonOK(res), nil
 		}
-		return jsonOK(res), nil
 
 	case "blago.issue.launch":
 		var launchReq LaunchIssueSubtaskRequest
