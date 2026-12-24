@@ -108,7 +108,7 @@ func (p *BlagoPlugin) PrepareComponentTask(ctx context.Context, userID, workspac
 	warnings := make([]string, 0, 1)
 	linkedIssueID := ""
 	if manualTitle && !isFullReleaseWorkflowName(wfName) {
-		issueDesc := fmt.Sprintf("Задача компонента #%s «%s» (быстрая разработка).", comp.BlagoID, comp.Title)
+		issueDesc := formatDefaultIssueDescription(comp, wfName)
 		if iid, _, ierr := p.CreateIssueInBlago(ctx, userID, workspaceID, comp.BlagoID, rawTitle, issueDesc, false, ""); ierr == nil && iid != "" {
 			linkedIssueID = iid
 		} else {
@@ -327,7 +327,7 @@ func (p *BlagoPlugin) OpenOrCreateComponentTask(ctx context.Context, userID, wor
 	rawTitle := strings.TrimSpace(req.Title)
 	linkedIssueID := ""
 	if isFastDev && rawTitle != "" {
-		issueDesc := fmt.Sprintf("Задача компонента #%s «%s» (быстрая разработка).", comp.BlagoID, comp.Title)
+		issueDesc := formatDefaultIssueDescription(comp, wfName)
 		if iid, _, ierr := p.CreateIssueInBlago(ctx, userID, workspaceID, comp.BlagoID, rawTitle, issueDesc, false, ""); ierr == nil && iid != "" {
 			linkedIssueID = iid
 		}
@@ -744,7 +744,7 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 				issueDesc = fallbackDescriptionFromMessage(firstUserMsg)
 			}
 			if issueDesc == "" {
-				issueDesc = fmt.Sprintf("Задача компонента #%s «%s» (быстрая разработка).", comp.BlagoID, comp.Title)
+				issueDesc = formatDefaultIssueDescription(comp, wfName)
 			}
 			if iid, _, ierr := p.CreateIssueInBlago(ctx, userID, t.WorkspaceID, comp.BlagoID, shortTitle, issueDesc, false, ""); ierr == nil && iid != "" {
 				linkedIssueID = iid
@@ -798,6 +798,17 @@ func stripTitleBrackets(title, compID, issueID string) string {
 func isFullReleaseWorkflowName(name string) bool {
 	low := strings.ToLower(strings.TrimSpace(name))
 	return strings.Contains(low, "полный") || strings.Contains(low, "bmad") || strings.Contains(low, "релиз")
+}
+
+func formatDefaultIssueDescription(comp *Component, wfName string) string {
+	label := strings.TrimSpace(wfName)
+	if label == "" {
+		label = "быстрая разработка"
+	}
+	if comp == nil {
+		return fmt.Sprintf("Задача компонента (%s).", label)
+	}
+	return fmt.Sprintf("Задача компонента #%s «%s» (%s).", comp.BlagoID, comp.Title, label)
 }
 
 func (p *BlagoPlugin) resolveWorkflowName(ctx context.Context, workspaceID, workflowID string) string {
@@ -861,6 +872,31 @@ func stripKandevSystemTags(s string) string {
 	return strings.TrimSpace(s)
 }
 
+var autoInjectedWorkflowPromptPrefixes = []string{
+	"Реализуй задачу, создай Pull Request",
+	"Реализуй утверждённую спецификацию OpenSpec",
+	"Сначала проверь соответствие diff открытого PR",
+	"Аудит ВСЕГДА проходит через Pull Request",
+	"Если правки затронули UI (components/desktop и др.)",
+	"Выкати изменения на тестнет",
+	"Выкати проверенный релиз в продакшн",
+	"Выполни этап ",
+	"Выполни задачу по строгому порядку",
+}
+
+func isAutoInjectedWorkflowPrompt(txt string) bool {
+	trimmed := strings.TrimSpace(txt)
+	if trimmed == "" {
+		return false
+	}
+	for _, prefix := range autoInjectedWorkflowPromptPrefixes {
+		if strings.HasPrefix(trimmed, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func extractCleanUserMessage(rawContent, taskDescription string) string {
 	txt := stripKandevSystemTags(rawContent)
 	if txt == "" {
@@ -887,9 +923,7 @@ func extractCleanUserMessage(rawContent, taskDescription string) string {
 		return ""
 	}
 	// Skip auto-injected workflow step prompts
-	if strings.HasPrefix(txt, "Реализуй задачу, создай Pull Request") ||
-		strings.HasPrefix(txt, "Выполни этап ") ||
-		strings.HasPrefix(txt, "Выполни задачу по строгому порядку") {
+	if isAutoInjectedWorkflowPrompt(txt) {
 		return ""
 	}
 	return txt
