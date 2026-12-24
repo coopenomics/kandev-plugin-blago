@@ -1286,6 +1286,11 @@ func TestFormatDefaultIssueDescription(t *testing.T) {
 	if gotFallback != wantFallback {
 		t.Fatalf("formatDefaultIssueDescription(empty) = %q, want %q", gotFallback, wantFallback)
 	}
+	gotNil := formatDefaultIssueDescription(nil, "Development")
+	wantNil := "Задача компонента (Development)."
+	if gotNil != wantNil {
+		t.Fatalf("formatDefaultIssueDescription(nil) = %q, want %q", gotNil, wantNil)
+	}
 }
 
 func TestExtractCleanUserMessage_SkipsOpenSpecStepPrompts(t *testing.T) {
@@ -1293,6 +1298,8 @@ func TestExtractCleanUserMessage_SkipsOpenSpecStepPrompts(t *testing.T) {
 		"Выполни этап спецификации по OpenSpec до написания кода:\n1. Прочитай AGENTS.md",
 		"Реализуй утверждённую спецификацию OpenSpec из `openspec/changes/5e3-19-openspec-pilot/` строго по `specs/` и `tasks.md`.",
 		"Сначала проверь соответствие diff открытого PR утверждённой дельта-спецификации.",
+		"Аудит ВСЕГДА проходит через Pull Request, чтобы система отслеживала PR, CI и ревью.",
+		"Если правки затронули UI (components/desktop и др.), перед сдачей на контроль пройди изменённый сценарий.",
 		"Выкати изменения на тестнет и убедись, что сборка, деплой и функциональность работают.",
 		"Выкати проверенный релиз в продакшн. Перед стартом убедись, что версия проверена на тестнете.",
 		"<kandev-system>hidden</kandev-system>\n## Workflow instructions\nrules\n<!-- /workflow-instructions -->\n\nРеализуй утверждённую спецификацию OpenSpec из папки.",

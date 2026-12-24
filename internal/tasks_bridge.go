@@ -805,6 +805,9 @@ func formatDefaultIssueDescription(comp *Component, wfName string) string {
 	if label == "" {
 		label = "быстрая разработка"
 	}
+	if comp == nil {
+		return fmt.Sprintf("Задача компонента (%s).", label)
+	}
 	return fmt.Sprintf("Задача компонента #%s «%s» (%s).", comp.BlagoID, comp.Title, label)
 }
 
@@ -873,6 +876,8 @@ var autoInjectedWorkflowPromptPrefixes = []string{
 	"Реализуй задачу, создай Pull Request",
 	"Реализуй утверждённую спецификацию OpenSpec",
 	"Сначала проверь соответствие diff открытого PR",
+	"Аудит ВСЕГДА проходит через Pull Request",
+	"Если правки затронули UI (components/desktop и др.)",
 	"Выкати изменения на тестнет",
 	"Выкати проверенный релиз в продакшн",
 	"Выполни этап ",
