@@ -62,6 +62,15 @@ func TestMapKandevTransitionToBlago(t *testing.T) {
 		{"full release move to prd", "task.moved", "TODO", "PRD", "IN_PROGRESS"},
 		{"canceled state", "task.state_changed", "CANCELLED", "Дев (PR + CI)", "CANCELED"},
 		{"failed state without done step is noop", "task.state_changed", "FAILED", "Дев (PR + CI)", ""},
+
+		// OpenSpec workflow ("По спецификации (OpenSpec → Прод)")
+		{"openspec backlog", "task.moved", "TODO", "Backlog", "BACKLOG"},
+		{"openspec spec", "task.moved", "TODO", "Спецификация", "IN_PROGRESS"},
+		{"openspec dev", "task.moved", "TODO", "Дев (PR + CI)", "IN_PROGRESS"},
+		{"openspec audit", "task.moved", "TODO", "Аудит", "ON_REVIEW"},
+		{"openspec testnet", "task.moved", "TODO", "Тестнет", "IN_PROGRESS"},
+		{"openspec prod", "task.moved", "TODO", "Прод", "IN_PROGRESS"},
+		{"openspec done", "task.moved", "COMPLETED", "Готово", "DONE"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1209,5 +1218,93 @@ func TestBindComponentTask_LinksTaskIssueAndComponent(t *testing.T) {
 		RepoIDs:     []string{"repo-1"},
 	}); err != nil {
 		t.Fatalf("idempotent retry BindComponentTask error: %v", err)
+	}
+}
+
+func TestPrepareComponentTask_OpenSpecWorkflowCreatesSingleIssue(t *testing.T) {
+	host := &pluginTestHost{workflows: []pluginsdk.Workflow{{
+		ID: "wf-openspec", WorkspaceID: "ws-1", Name: "По спецификации (OpenSpec → Прод)",
+	}}}
+	p, _, logs, _ := setupTestPluginWithFakeBlago(t, `echo 5E3-88`, "IN_PROGRESS")
+	ctx := context.Background()
+	if err := p.store.UpdateUserAccess(ctx, "default-user", []string{"7"}, []string{"79"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.UpsertProject(ctx, Project{BlagoID: "7", Title: "Приложение Благорост"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.UpsertComponent(ctx, Component{
+		BlagoID:        "79",
+		ProjectBlagoID: "7",
+		Title:          "Конвейер разработки v1",
+		Description:    "Описание компонента.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p.SetHost(host)
+
+	res, err := p.PrepareComponentTask(ctx, "default-user", "ws-1", OpenComponentTaskRequest{
+		ComponentID: "79",
+		Op:          "prepare",
+		Title:       "Внедрение OpenSpec",
+		Description: "Инициализировать OpenSpec и оформить контракт task-sync",
+		WorkflowID:  "wf-openspec",
+		RepoIDs:     []string{"repo-1"},
+	})
+	if err != nil {
+		t.Fatalf("PrepareComponentTask error: %v", err)
+	}
+	if res.IssueID != "5E3-88" {
+		t.Fatalf("issue id = %q, want 5E3-88", res.IssueID)
+	}
+	if res.TaskTitle != "[#79][5E3-88] Внедрение OpenSpec" {
+		t.Fatalf("task title = %q, want formatted OpenSpec title", res.TaskTitle)
+	}
+	if !strings.Contains(res.TaskDescription, "Задача Благороста **5E3-88**.") ||
+		!strings.Contains(res.TaskDescription, "[5E3-88][@ant]") {
+		t.Fatalf("task description missing BLAGO-ID or commit format:\n%s", res.TaskDescription)
+	}
+	nested, _ := res.Metadata["plugin:kandev-plugin-blago"].(map[string]any)
+	if nested["blago_issue_id"] != "5E3-88" {
+		t.Fatalf("plugin metadata blago_issue_id = %#v, want 5E3-88", nested["blago_issue_id"])
+	}
+	rawLog, _ := os.ReadFile(logs)
+	if !strings.Contains(string(rawLog), "По спецификации (OpenSpec → Прод)") {
+		t.Fatalf("blago create issue log missing workflow name:\n%s", string(rawLog))
+	}
+}
+
+func TestFormatDefaultIssueDescription(t *testing.T) {
+	comp := &Component{BlagoID: "79", Title: "Конвейер разработки v1"}
+	gotOpenSpec := formatDefaultIssueDescription(comp, "По спецификации (OpenSpec → Прод)")
+	wantOpenSpec := "Задача компонента #79 «Конвейер разработки v1» (По спецификации (OpenSpec → Прод))."
+	if gotOpenSpec != wantOpenSpec {
+		t.Fatalf("formatDefaultIssueDescription(openspec) = %q, want %q", gotOpenSpec, wantOpenSpec)
+	}
+	gotFallback := formatDefaultIssueDescription(comp, "  ")
+	wantFallback := "Задача компонента #79 «Конвейер разработки v1» (быстрая разработка)."
+	if gotFallback != wantFallback {
+		t.Fatalf("formatDefaultIssueDescription(empty) = %q, want %q", gotFallback, wantFallback)
+	}
+}
+
+func TestExtractCleanUserMessage_SkipsOpenSpecStepPrompts(t *testing.T) {
+	prompts := []string{
+		"Выполни этап спецификации по OpenSpec до написания кода:\n1. Прочитай AGENTS.md",
+		"Реализуй утверждённую спецификацию OpenSpec из `openspec/changes/5e3-19-openspec-pilot/` строго по `specs/` и `tasks.md`.",
+		"Сначала проверь соответствие diff открытого PR утверждённой дельта-спецификации.",
+		"Выкати изменения на тестнет и убедись, что сборка, деплой и функциональность работают.",
+		"Выкати проверенный релиз в продакшн. Перед стартом убедись, что версия проверена на тестнете.",
+		"<kandev-system>hidden</kandev-system>\n## Workflow instructions\nrules\n<!-- /workflow-instructions -->\n\nРеализуй утверждённую спецификацию OpenSpec из папки.",
+	}
+	for _, p := range prompts {
+		if got := extractCleanUserMessage(p, ""); got != "" {
+			t.Errorf("extractCleanUserMessage(%q) = %q, want empty", p, got)
+		}
+	}
+
+	userMsg := "Нужно добавить фильтрацию автопромптов этапов OpenSpec"
+	if got := extractCleanUserMessage(userMsg, ""); got != userMsg {
+		t.Fatalf("extractCleanUserMessage(userMsg) = %q, want %q", got, userMsg)
 	}
 }
