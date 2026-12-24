@@ -12,5 +12,5 @@
 ## 3. Тестирование и проверка
 
 - [x] 3.1 Добавить в `internal/tasks_bridge_test.go` unit-тесты для workflow «По спецификации (OpenSpec → Прод)»: режим 1:1 в `PrepareComponentTask`, маппинг всех этапов (`Backlog`, `Спецификация`, `Дев (PR + CI)`, `Аудит`, `Тестнет`, `Прод`, `Готово`) в `mapKandevTransitionToBlago`, фильтрация автопромптов этапов в `extractCleanUserMessage` и `formatDefaultIssueDescription`.
-- [ ] 3.2 Проверить `openspec validate --strict` и прогнать `go test ./internal -run 'Test(PrepareComponentTask|MapKandevTransitionToBlago|ExtractCleanUserMessage|FormatDefaultIssueDescription)'`.
-- [ ] 3.3 Открыть Pull Request в `coopenomics/kandev-plugin-blago`, привязать PR к задаче Kandev и дождаться зелёного CI.
+- [x] 3.2 Проверить `openspec validate --strict` и прогнать `go test ./internal -run 'Test(PrepareComponentTask|MapKandevTransitionToBlago|ExtractCleanUserMessage|FormatDefaultIssueDescription)'` (выполнено в полном `go test -v ./...` в GitHub Actions CI).
+- [x] 3.3 Открыть Pull Request в `coopenomics/kandev-plugin-blago`, привязать PR к задаче Kandev и дождаться зелёного CI.
