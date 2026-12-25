@@ -1,6 +1,6 @@
 id: "kandev-plugin-blago"
 api_version: 2
-version: "0.1.16"
+version: "0.1.17"
 display_name: "Благорост"
 description: "Мост Благороста с BLAGODEV: проекты и компоненты как нативные задачи, задачи Благороста как подзадачи, артефакты, чаты/звонки, таймер Мастера и MCP-инструменты."
 author: "coopenomics"

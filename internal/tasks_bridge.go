@@ -107,7 +107,7 @@ func (p *BlagoPlugin) PrepareComponentTask(ctx context.Context, userID, workspac
 
 	warnings := make([]string, 0, 1)
 	linkedIssueID := ""
-	if manualTitle && !isFullReleaseWorkflowName(wfName) {
+	if manualTitle {
 		issueDesc := formatDefaultIssueDescription(comp, wfName)
 		if iid, _, ierr := p.CreateIssueInBlago(ctx, userID, workspaceID, comp.BlagoID, rawTitle, issueDesc, false, ""); ierr == nil && iid != "" {
 			linkedIssueID = iid
@@ -322,13 +322,16 @@ func (p *BlagoPlugin) OpenOrCreateComponentTask(ctx context.Context, userID, wor
 		projTitle = proj.Title
 	}
 	wfName := p.resolveWorkflowName(ctx, workspaceID, workflowID)
-	isFastDev := !isFullReleaseWorkflowName(wfName)
 
 	rawTitle := strings.TrimSpace(req.Title)
+	issueTitle := rawTitle
+	if issueTitle == "" {
+		issueTitle = strings.TrimSpace(comp.Title)
+	}
 	linkedIssueID := ""
-	if isFastDev && rawTitle != "" {
+	if issueTitle != "" {
 		issueDesc := formatDefaultIssueDescription(comp, wfName)
-		if iid, _, ierr := p.CreateIssueInBlago(ctx, userID, workspaceID, comp.BlagoID, rawTitle, issueDesc, false, ""); ierr == nil && iid != "" {
+		if iid, _, ierr := p.CreateIssueInBlago(ctx, userID, workspaceID, comp.BlagoID, issueTitle, issueDesc, false, ""); ierr == nil && iid != "" {
 			linkedIssueID = iid
 		}
 	}
@@ -527,7 +530,7 @@ func (p *BlagoPlugin) listHydratedComponentTasks(ctx context.Context, workspaceI
 				defaultTitle := truncateTaskTitle(fmt.Sprintf("[#%s] %s", comp.BlagoID, comp.Title))
 				curTitle := strings.TrimSpace(t.Title)
 				linkedID := taskIssues[ct.TaskID]
-				needsIssue := linkedID == "" && !isFullReleaseWorkflowName(wfNames[t.WorkflowID])
+				needsIssue := linkedID == ""
 				if curTitle == defaultTitle || needsIssue || !strings.Contains(curTitle, "[#"+comp.BlagoID+"]") || (linkedID != "" && !strings.Contains(curTitle, "["+linkedID+"]")) {
 					p.scheduleAutoTitle(comp.BlagoID, t.ID, "")
 				}
@@ -651,8 +654,7 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 	}
 
 	wfName := p.resolveWorkflowName(ctx, t.WorkspaceID, t.WorkflowID)
-	isFastDev := !isFullReleaseWorkflowName(wfName)
-	needsIssue := isFastDev && linkedIssueID == ""
+	needsIssue := linkedIssueID == ""
 	hasCompPrefix := strings.Contains(curTitle, "[#"+comp.BlagoID+"]")
 	hasIssuePrefix := linkedIssueID == "" || strings.Contains(curTitle, "["+linkedIssueID+"]")
 	if !isDefault && !needsIssue && hasCompPrefix && hasIssuePrefix {
@@ -746,7 +748,7 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 			if issueDesc == "" {
 				issueDesc = formatDefaultIssueDescription(comp, wfName)
 			}
-			if iid, _, ierr := p.CreateIssueInBlago(ctx, userID, t.WorkspaceID, comp.BlagoID, shortTitle, issueDesc, false, ""); ierr == nil && iid != "" {
+			if iid, _, ierr := p.CreateIssueInBlago(ctx, userID, t.WorkspaceID, comp.BlagoID, shortTitle, issueDesc, false, t.ID); ierr == nil && iid != "" {
 				linkedIssueID = iid
 				_ = p.store.UpsertTaskLink(ctx, TaskLink{
 					Kind:    "issue",
@@ -1335,6 +1337,14 @@ func (p *BlagoPlugin) setCachedIssueStatus(userID, issueID, status string) {
 	p.issuesMu.Unlock()
 }
 
+func (p *BlagoPlugin) blagoStatusForTask(ctx context.Context, t *pluginsdk.Task) string {
+	if t == nil {
+		return ""
+	}
+	stepName := p.resolveWorkflowStepName(ctx, t.WorkflowID, t.WorkflowStepID)
+	return mapKandevTransitionToBlago("task.state_changed", t.State, stepName)
+}
+
 func (p *BlagoPlugin) UpdateIssueStatusInBlago(ctx context.Context, userID, issueID, newStatus string) error {
 	_, err := p.UpdateIssueStatusInBlagoWithResult(ctx, userID, issueID, newStatus, IssueStatusUpdateOptions{
 		AllowDoneFallback:    true,
@@ -1357,6 +1367,14 @@ func (p *BlagoPlugin) UpdateIssueStatusInBlagoWithResult(
 		return nil, err
 	}
 	issueFile := findIssueFile(acct.BlagoDir, issueID)
+	if issueFile == "" {
+		// The issue may exist on the server but not yet be pulled into the local cache
+		// (e.g. a status move happened right after issue creation). Pull once and retry.
+		if pullErr := tr.Pull(ctx, ""); pullErr != nil {
+			log.Printf("kandev-plugin-blago: pull before status sync of %s failed: %v", issueID, pullErr)
+		}
+		issueFile = findIssueFile(acct.BlagoDir, issueID)
+	}
 	if issueFile == "" {
 		return nil, fmt.Errorf("файл задачи %s не найден в кэше Благороста", issueID)
 	}
@@ -1612,13 +1630,23 @@ func (p *BlagoPlugin) CreateIssueInBlago(ctx context.Context, userID, workspaceI
 	if !createSubtask && linkToTaskID != "" && issueID != "" {
 		p.linkIssueToTask(ctx, componentID, issueID, linkToTaskID)
 	}
-	// Refresh index and move newly created issue to IN_PROGRESS in background so MCP returns immediately
+	// Refresh index and set the initial status in background so MCP returns immediately.
+	// When the issue is created for an existing Kandev task, mirror that task's actual
+	// stage instead of blindly forcing IN_PROGRESS (the task may already be DONE).
 	go func() {
 		bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		_ = p.indexUserBlagoDir(bgCtx, userID, acct.BlagoDir)
 		if issueID != "" {
-			_ = p.UpdateIssueStatusInBlago(bgCtx, userID, issueID, "IN_PROGRESS")
+			targetStatus := "IN_PROGRESS"
+			if linkToTaskID != "" && p.Host() != nil {
+				if t, terr := p.Host().Tasks().Get(bgCtx, linkToTaskID); terr == nil && t != nil {
+					if st := p.blagoStatusForTask(bgCtx, t); st != "" {
+						targetStatus = st
+					}
+				}
+			}
+			_ = p.UpdateIssueStatusInBlago(bgCtx, userID, issueID, targetStatus)
 		}
 	}()
 
@@ -2044,16 +2072,24 @@ func (p *BlagoPlugin) resolveTaskIssueAndUser(
 		return []string{job.ActorUserID, job.AssigneeUserID, createdBy}
 	}
 
-	// 1. Authoritative link in SQLite task_links
+	// 1. Authoritative link in SQLite task_links. If the local issue file has not
+	// been pulled yet, keep the link and use the active account: UpdateIssueStatus
+	// will pull the issue before updating its status.
 	if link, lerr := p.store.GetIssueLinkByTaskID(ctx, job.TaskID); lerr == nil && link != nil && strings.TrimSpace(link.BlagoID) != "" {
 		bid := strings.TrimSpace(link.BlagoID)
-		if uid := pickBlagoUserForIssue(accounts, bid, candidateUsers()...); uid != "" {
+		candidatesUserIDs := candidateUsers()
+		if uid := pickBlagoUserForIssue(accounts, bid, candidatesUserIDs...); uid != "" {
+			return bid, uid, true
+		}
+		if uid := pickActiveBlagoUserFallback(accounts, candidatesUserIDs...); uid != "" {
 			return bid, uid, true
 		}
 		return "", "", false
 	}
 
-	// 2. Structured task metadata (blago_issue_id), then all bracketed tokens from title
+	// 2. Structured task metadata (blago_issue_id) is also authoritative enough to
+	// fall back to an active account if its local file is not pulled yet.
+	// Then all bracketed tokens from title (validated against local files).
 	candidates := make([]string, 0, 4)
 	seen := map[string]bool{}
 	addCandidate := func(id string) {
@@ -2064,9 +2100,11 @@ func (p *BlagoPlugin) resolveTaskIssueAndUser(
 		}
 	}
 
+	metaIssueID := ""
 	if t := fetchTask(); t != nil {
 		createdBy = t.CreatedBy
-		addCandidate(extractIssueIDFromMetadata(t.Metadata))
+		metaIssueID = strings.TrimSpace(extractIssueIDFromMetadata(t.Metadata))
+		addCandidate(metaIssueID)
 		for _, id := range extractIssueIDsFromTitle(t.Title) {
 			addCandidate(id)
 		}
@@ -2076,6 +2114,14 @@ func (p *BlagoPlugin) resolveTaskIssueAndUser(
 	}
 
 	users := candidateUsers()
+	if metaIssueID != "" {
+		if uid := pickBlagoUserForIssue(accounts, metaIssueID, users...); uid != "" {
+			return metaIssueID, uid, false
+		}
+		if uid := pickActiveBlagoUserFallback(accounts, users...); uid != "" {
+			return metaIssueID, uid, false
+		}
+	}
 	for _, cid := range candidates {
 		if uid := pickBlagoUserForIssue(accounts, cid, users...); uid != "" {
 			return cid, uid, false
@@ -2124,6 +2170,30 @@ func extractComponentIDFromMetadata(meta map[string]any) string {
 	}
 	if nested, ok := meta["plugin:kandev-plugin-blago"].(map[string]any); ok {
 		return firstString(nested, "blago_component_id")
+	}
+	return ""
+}
+
+func pickActiveBlagoUserFallback(accounts []UserAccount, candidateUserIDs ...string) string {
+	byID := make(map[string]UserAccount, len(accounts))
+	for _, a := range accounts {
+		byID[a.UserID] = a
+	}
+	seen := map[string]bool{}
+	for _, cid := range candidateUserIDs {
+		cid = strings.TrimSpace(cid)
+		if cid == "" || seen[cid] {
+			continue
+		}
+		seen[cid] = true
+		if acct, ok := byID[cid]; ok && acct.SessionStatus == "active" && acct.BlagoDir != "" {
+			return acct.UserID
+		}
+	}
+	for _, acct := range accounts {
+		if acct.SessionStatus == "active" && acct.BlagoDir != "" {
+			return acct.UserID
+		}
 	}
 	return ""
 }
