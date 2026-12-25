@@ -438,6 +438,89 @@ func TestRunTaskStatusSync_MultiBracketTitleSkipsUnknownPrefix(t *testing.T) {
 	}
 }
 
+func TestRunTaskStatusSync_PullsMissingIssueFileAndSyncsFromLink(t *testing.T) {
+	fakeScript := `
+if [ "$1" = "pull" ]; then
+  mkdir -p 7-proj/components/79-comp/issues
+  cat > 7-proj/components/79-comp/issues/5E3-13-auto-close.md <<'EOF'
+---
+type: issue
+id: 5E3-13
+title: Тест
+status: BACKLOG
+---
+
+Тело задачи
+EOF
+  exit 0
+fi
+exit 0
+`
+	p, issuePath, logPath, _ := setupTestPluginWithFakeBlago(t, fakeScript, "BACKLOG")
+	ctx := context.Background()
+	if err := os.Remove(issuePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.UpsertTaskLink(ctx, TaskLink{
+		Kind:    "issue",
+		BlagoID: "5E3-13",
+		TaskID:  "task-missing-file",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	p.runTaskStatusSync(ctx, taskStatusSyncJob{
+		EventType: "task.moved",
+		TaskID:    "task-missing-file",
+		State:     "COMPLETED",
+	})
+
+	raw, err := os.ReadFile(issuePath)
+	if err != nil {
+		t.Fatalf("issue file was not restored by pull: %v", err)
+	}
+	if st := extractFrontmatterStatus(raw); st != "DONE" {
+		t.Fatalf("file status = %q, want DONE", st)
+	}
+	logBytes, _ := os.ReadFile(logPath)
+	lines := strings.Split(string(logBytes), "\n")
+	if len(lines) == 0 || lines[0] != "pull" {
+		t.Fatalf("expected blago pull before status update, log:\n%s", string(logBytes))
+	}
+}
+
+func TestHandleTaskEvent_ArchiveDoesNotMarkIssueDone(t *testing.T) {
+	p, issuePath, logPath, _ := setupTestPluginWithFakeBlago(t, `exit 0`, "IN_PROGRESS")
+	ctx := context.Background()
+	if err := p.store.UpsertTaskLink(ctx, TaskLink{
+		Kind:    "issue",
+		BlagoID: "5E3-13",
+		TaskID:  "task-arch-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	err := p.HandleTaskEvent(ctx, &pluginsdk.Event{
+		EventType: "task.updated",
+		Payload: map[string]any{
+			"task_id":  "task-arch-1",
+			"archived": true,
+			"state":    "COMPLETED",
+		},
+	})
+	if err != nil {
+		t.Fatalf("HandleTaskEvent error: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	raw, _ := os.ReadFile(issuePath)
+	if st := extractFrontmatterStatus(raw); st != "IN_PROGRESS" {
+		t.Fatalf("archive must not change issue status, got %q", st)
+	}
+	logBytes, _ := os.ReadFile(logPath)
+	if strings.Contains(string(logBytes), "\npush\n") {
+		t.Fatalf("archive must not push status to Blago, log:\n%s", string(logBytes))
+	}
+}
+
 func TestScanBlagoDir_NormalizesLegacyStatuses(t *testing.T) {
 	dir := t.TempDir()
 	compDir := filepath.Join(dir, "7-proj", "components", "79-comp")
@@ -1120,11 +1203,11 @@ func TestPrepareComponentTask_AutoTitleDefersIssueUntilFirstMessage(t *testing.T
 	}
 }
 
-func TestPrepareComponentTask_FullReleaseSkipsIssueCreation(t *testing.T) {
+func TestPrepareComponentTask_FullReleaseAlsoCreatesLinkedIssue(t *testing.T) {
 	host := &pluginTestHost{workflows: []pluginsdk.Workflow{{
 		ID: "wf-full", WorkspaceID: "ws-1", Name: "Полный релиз (BMAD → Прод)",
 	}}}
-	p, _, logs, _ := setupTestPluginWithFakeBlago(t, `echo SHOULD_NOT_RUN`, "IN_PROGRESS")
+	p, _, logs, _ := setupTestPluginWithFakeBlago(t, `echo 5E3-91`, "IN_PROGRESS")
 	ctx := context.Background()
 	if err := p.store.UpdateUserAccess(ctx, "default-user", []string{"7"}, []string{"79"}, ""); err != nil {
 		t.Fatal(err)
@@ -1144,18 +1227,22 @@ func TestPrepareComponentTask_FullReleaseSkipsIssueCreation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareComponentTask error: %v", err)
 	}
-	if res.IssueID != "" {
-		t.Fatalf("full release should not create an issue immediately, got %q", res.IssueID)
+	if res.IssueID != "5E3-91" {
+		t.Fatalf("full release must create and link an issue, got %q", res.IssueID)
 	}
-	if res.TaskTitle != "[#79] Подготовить полный релиз" {
+	if res.TaskTitle != "[#79][5E3-91] Подготовить полный релиз" {
 		t.Fatalf("task title = %q", res.TaskTitle)
 	}
-	if strings.Contains(res.TaskDescription, "Задача Благороста") {
-		t.Fatalf("full release description should not mention issue commit line:\n%s", res.TaskDescription)
+	if !strings.Contains(res.TaskDescription, "Задача Благороста **5E3-91**.") {
+		t.Fatalf("full release description should mention linked issue:\n%s", res.TaskDescription)
+	}
+	nested, _ := res.Metadata["plugin:kandev-plugin-blago"].(map[string]any)
+	if nested["blago_issue_id"] != "5E3-91" {
+		t.Fatalf("plugin metadata blago_issue_id = %#v, want 5E3-91", nested["blago_issue_id"])
 	}
 	rawLog, _ := os.ReadFile(logs)
-	if strings.Contains(string(rawLog), "create issue") || strings.Contains(string(rawLog), "SHOULD_NOT_RUN") {
-		t.Fatalf("full release must not call create issue, log:\n%s", string(rawLog))
+	if !strings.Contains(string(rawLog), "create issue") {
+		t.Fatalf("full release must call create issue, log:\n%s", string(rawLog))
 	}
 }
 
