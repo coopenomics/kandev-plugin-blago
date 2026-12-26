@@ -63,22 +63,21 @@ jobs:
         working-directory: plugin
         env:
           BLAGO_VERSION_GATE: ${{ vars.BLAGO_VERSION_GATE || '' }}
-          BLAGO_API_URL: ${{ vars.BLAGO_API_URL || secrets.BLAGO_API_URL || '' }}
-          BLAGO_GATE_TOKEN: ${{ secrets.BLAGO_GATE_TOKEN || '' }}
+          BLAGO_API_URL: ${{ vars.BLAGO_API_URL || '' }}
           REPO_URL: https://github.com/${{ github.repository }}
         run: |
           if [ "${BLAGO_VERSION_GATE}" = "off" ]; then
             echo "⚠ BLAGO_VERSION_GATE=off: legal version check skipped"
             exit 0
           fi
-          if [ -z "${BLAGO_API_URL}" ] || [ -z "${BLAGO_GATE_TOKEN}" ]; then
-            echo "ℹ BLAGO_API_URL / BLAGO_GATE_TOKEN not configured in CI secrets — skipping remote gate"
+          if [ -z "${BLAGO_API_URL}" ]; then
+            echo "ℹ BLAGO_API_URL not configured in org vars — skipping remote gate"
             exit 0
           fi
           ENDPOINT="${BLAGO_API_URL%/}"
           case "$ENDPOINT" in
             */graphql) ;;
-            *) ENDPOINT="${ENDPOINT}/v1/graphql" ;;
+            *) ENDPOINT="${ENDPOINT}/backend/v1/graphql" ;;
           esac
           PAYLOAD=$(jq -n --arg repo "$REPO_URL" --arg ver "$PLUGIN_VERSION" '{
             query: "query Verify($data: VerifyCapitalRepositoryReleaseVersionInput!) { capitalVerifyRepositoryReleaseVersion(data: $data) { ok code message legal_version release_version } }",
@@ -86,7 +85,6 @@ jobs:
           }')
           RESP=$(curl -sS -X POST "$ENDPOINT" \
             -H "Content-Type: application/json" \
-            -H "Authorization: Bearer ${BLAGO_GATE_TOKEN}" \
             -d "$PAYLOAD")
           ERRS=$(echo "$RESP" | jq -r '.errors // empty')
           if [ -n "$ERRS" ]; then
@@ -96,6 +94,10 @@ jobs:
           OK=$(echo "$RESP" | jq -r '.data.capitalVerifyRepositoryReleaseVersion.ok')
           CODE=$(echo "$RESP" | jq -r '.data.capitalVerifyRepositoryReleaseVersion.code')
           MSG=$(echo "$RESP" | jq -r '.data.capitalVerifyRepositoryReleaseVersion.message')
+          if [ "$CODE" = "VERSIONING_DISABLED" ]; then
+            echo "ℹ ${MSG}"
+            exit 0
+          fi
           if [ "$OK" != "true" ]; then
             echo "::error::Legal version gate blocked [${CODE}]: ${MSG}"
             exit 3
