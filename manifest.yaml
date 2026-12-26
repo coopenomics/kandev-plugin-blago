@@ -66,6 +66,14 @@ actions:
     scope: "workspace"
     access: "authenticated"
     max_body_bytes: 16384
+  - key: "blago.component.create_version"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 16384
+  - key: "blago.component.version_check"
+    scope: "workspace"
+    access: "authenticated"
+    max_body_bytes: 16384
   - key: "blago.component.open_task"
     scope: "workspace"
     access: "authenticated"
@@ -279,6 +287,49 @@ agent_tools:
       properties:
         component_id:
           type: string
+  - name: "create_component_version"
+    description: "Create the next legal version of a Blagorost component (minor, major, or custom X.Y), copying settings, team invitations, uncommitted issues, and bound Kandev repositories."
+    surfaces: ["kanban-task", "automation", "coordinator"]
+    invocation_scope: "instance"
+    input_schema:
+      type: object
+      required: ["component_id"]
+      properties:
+        component_id:
+          type: string
+          description: "Numeric Blagorost component ID of the source version."
+        mode:
+          type: string
+          description: "'minor' (default) or 'major'."
+        set_version:
+          type: string
+          description: "Explicit target legal version X.Y (e.g. '1.0' to jump from 0.x)."
+        base_title:
+          type: string
+        copy_team_invitations:
+          type: boolean
+        move_unfinished_issues:
+          type: boolean
+        copy_metrics:
+          type: boolean
+        copy_development_repository_url:
+          type: boolean
+  - name: "check_release_version"
+    description: "Programmatic gate checking that a repository SemVer release X.Y.Z matches the active Blagorost component legal version X.Y."
+    surfaces: ["kanban-task", "automation", "coordinator"]
+    invocation_scope: "instance"
+    annotations:
+      read_only_hint: true
+    input_schema:
+      type: object
+      required: ["repository_url", "release_version"]
+      properties:
+        repository_url:
+          type: string
+        release_version:
+          type: string
+        allow_prerelease:
+          type: boolean
 
 ui:
   bundle: "/ui/bundle.js"

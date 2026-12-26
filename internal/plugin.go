@@ -300,6 +300,24 @@ func (p *BlagoPlugin) HandleAction(ctx context.Context, req *pluginsdk.PluginAct
 		}
 		return jsonOK(map[string]any{"status": "ok", "repo_ids": repoIDs}), nil
 
+	case "blago.component.create_version":
+		var vReq CreateComponentVersionRequest
+		_ = json.Unmarshal(req.Body, &vReq)
+		res, err := p.CreateComponentVersion(ctx, actorID, vReq)
+		if err != nil {
+			return jsonError(400, err.Error()), nil
+		}
+		return jsonOK(res), nil
+
+	case "blago.component.version_check":
+		var cReq CheckReleaseVersionRequest
+		_ = json.Unmarshal(req.Body, &cReq)
+		res, err := p.CheckReleaseVersion(ctx, actorID, cReq)
+		if err != nil {
+			return jsonError(400, err.Error()), nil
+		}
+		return jsonOK(res), nil
+
 	case "blago.component.open_task":
 		var openReq OpenComponentTaskRequest
 		_ = json.Unmarshal(req.Body, &openReq)
@@ -727,6 +745,26 @@ func (p *BlagoPlugin) InvokeAgentTool(ctx context.Context, req *pluginsdk.AgentT
 			return toolError(err.Error()), nil
 		}
 		return toolJSON(map[string]any{"subtasks_created": n, "root_task_id": comp.RootTaskID}), nil
+
+	case "create_component_version":
+		var vReq CreateComponentVersionRequest
+		raw, _ := json.Marshal(args)
+		_ = json.Unmarshal(raw, &vReq)
+		res, err := p.CreateComponentVersion(ctx, userID, vReq)
+		if err != nil {
+			return toolError(err.Error()), nil
+		}
+		return toolJSON(res), nil
+
+	case "check_release_version":
+		var cReq CheckReleaseVersionRequest
+		raw, _ := json.Marshal(args)
+		_ = json.Unmarshal(raw, &cReq)
+		res, err := p.CheckReleaseVersion(ctx, userID, cReq)
+		if err != nil {
+			return toolError(err.Error()), nil
+		}
+		return toolJSON(res), nil
 
 	default:
 		return toolError("unknown tool: " + req.Name), nil
