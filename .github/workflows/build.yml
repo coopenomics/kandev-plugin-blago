@@ -58,6 +58,50 @@ jobs:
           sha256sum "kandev-plugin-blago-${VERSION}.tar.gz" > "kandev-plugin-blago-${VERSION}.tar.gz.sha256"
           sha256sum kandev-plugin-blago-linux-amd64.tar.gz > kandev-plugin-blago-linux-amd64.tar.gz.sha256
 
+      - name: Programmatic legal version gate (Blagorost)
+        if: github.event_name != 'pull_request'
+        working-directory: plugin
+        env:
+          BLAGO_VERSION_GATE: ${{ vars.BLAGO_VERSION_GATE || '' }}
+          BLAGO_API_URL: ${{ vars.BLAGO_API_URL || secrets.BLAGO_API_URL || '' }}
+          BLAGO_GATE_TOKEN: ${{ secrets.BLAGO_GATE_TOKEN || '' }}
+          REPO_URL: https://github.com/${{ github.repository }}
+        run: |
+          if [ "${BLAGO_VERSION_GATE}" = "off" ]; then
+            echo "⚠ BLAGO_VERSION_GATE=off: legal version check skipped"
+            exit 0
+          fi
+          if [ -z "${BLAGO_API_URL}" ] || [ -z "${BLAGO_GATE_TOKEN}" ]; then
+            echo "ℹ BLAGO_API_URL / BLAGO_GATE_TOKEN not configured in CI secrets — skipping remote gate"
+            exit 0
+          fi
+          ENDPOINT="${BLAGO_API_URL%/}"
+          case "$ENDPOINT" in
+            */graphql) ;;
+            *) ENDPOINT="${ENDPOINT}/v1/graphql" ;;
+          esac
+          PAYLOAD=$(jq -n --arg repo "$REPO_URL" --arg ver "$PLUGIN_VERSION" '{
+            query: "query Verify($data: VerifyCapitalRepositoryReleaseVersionInput!) { capitalVerifyRepositoryReleaseVersion(data: $data) { ok code message legal_version release_version } }",
+            variables: { data: { repository_url: $repo, release_version: $ver, allow_prerelease: false } }
+          }')
+          RESP=$(curl -sS -X POST "$ENDPOINT" \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer ${BLAGO_GATE_TOKEN}" \
+            -d "$PAYLOAD")
+          ERRS=$(echo "$RESP" | jq -r '.errors // empty')
+          if [ -n "$ERRS" ]; then
+            echo "::error::Blagorost API error: $ERRS"
+            exit 2
+          fi
+          OK=$(echo "$RESP" | jq -r '.data.capitalVerifyRepositoryReleaseVersion.ok')
+          CODE=$(echo "$RESP" | jq -r '.data.capitalVerifyRepositoryReleaseVersion.code')
+          MSG=$(echo "$RESP" | jq -r '.data.capitalVerifyRepositoryReleaseVersion.message')
+          if [ "$OK" != "true" ]; then
+            echo "::error::Legal version gate blocked [${CODE}]: ${MSG}"
+            exit 3
+          fi
+          echo "✓ Legal version gate passed: ${MSG}"
+
       - name: Publish release
         if: github.event_name != 'pull_request'
         working-directory: plugin

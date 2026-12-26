@@ -2768,6 +2768,14 @@
         // Open component task modal
         const [openModal, setOpenModal] = useState(false);
         const [launchComp, setLaunchComp] = useState(null);
+
+        // Create next component version modal (FD9-1)
+        const [verModal, setVerModal] = useState(false);
+        const [verMode, setVerMode] = useState("minor"); // minor | major | custom
+        const [verCustom, setVerCustom] = useState("1.0");
+        const [verInvite, setVerInvite] = useState(true);
+        const [verMoveIssues, setVerMoveIssues] = useState(true);
+        const [verBusy, setVerBusy] = useState(false);
         const [launchTitle, setLaunchTitle] = useState("");
         const [wfId, setWfId] = useState("");
         const [selRepos, setSelRepos] = useState([]);
@@ -3242,6 +3250,41 @@
           }
         };
 
+        const handleCreateComponentVersion = async (e) => {
+          e.preventDefault();
+          if (!selectedCompId || verBusy) return;
+          setVerBusy(true);
+          try {
+            const payload = {
+              component_id: selectedCompId,
+              mode: verMode,
+              copy_team_invitations: verInvite,
+              move_unfinished_issues: verMoveIssues,
+              copy_metrics: true,
+              copy_development_repository_url: true,
+            };
+            if (verMode === "custom") {
+              payload.set_version = verCustom.trim();
+            }
+            const res = await callAction("blago.component.create_version", payload);
+            setVerModal(false);
+            const title = (res && res.component && res.component.title) || "Новая версия";
+            const newId = res && res.component && res.component.id ? String(res.component.id) : "";
+            host.toast.success(
+              `Создана версия «${title}»` +
+                (res && res.invitations_created ? ` · приглашений: ${res.invitations_created}` : "") +
+                (res && res.moved_issues_count ? ` · задач: ${res.moved_issues_count}` : "")
+            );
+            const projs = await callAction("blago.projects", {});
+            setProjects((projs && projs.projects) || []);
+            if (newId) setSelectedCompId(newId);
+          } catch (err) {
+            host.toast.error(err.message || "Не удалось создать новую версию компонента");
+          } finally {
+            setVerBusy(false);
+          }
+        };
+
         if (loading) {
           return h("div", { className: "kpb-root", style: { alignItems: "center", justifyContent: "center" } }, "Загрузка Благороста...");
         }
@@ -3557,6 +3600,21 @@
                       // Master time summary + manual adjustment for this component
                       masterBadgeEl,
                       h("button", { className: "kpb-btn kpb-btn-sm", title: "Добавить время Мастера вручную", onClick: openManualTimeModal }, "+ Время"),
+                      h(
+                        "button",
+                        {
+                          className: "kpb-btn kpb-btn-sm",
+                          title: "Создать следующую юридическую версию компонента",
+                          onClick: () => {
+                            setVerMode("minor");
+                            setVerCustom("1.0");
+                            setVerInvite(true);
+                            setVerMoveIssues(true);
+                            setVerModal(true);
+                          },
+                        },
+                        "+ Версия"
+                      ),
                       // Primary Component -> Native Task CTA (show quick open only when exactly 1 active launch)
                       compTasks.length === 1
                         ? h(
@@ -4076,6 +4134,51 @@
                     { className: "kpb-row", style: { justifyContent: "flex-end" } },
                     h("button", { type: "button", className: "kpb-btn", onClick: () => setNewArtModal(false) }, "Отмена"),
                     h("button", { type: "submit", className: "kpb-btn kpb-btn-primary" }, "Сохранить")
+                  )
+                )
+              )
+            : null,
+          verModal && comp
+            ? h(
+                "div",
+                { className: "kpb-modal-bg", onClick: () => !verBusy && setVerModal(false) },
+                h(
+                  "form",
+                  { className: "kpb-modal", onClick: (e) => e.stopPropagation(), onSubmit: handleCreateComponentVersion },
+                  h("h3", { style: { margin: 0, fontSize: "1rem" } }, `Новая версия — #${comp.blago_id} ${comp.title}`),
+                  h(
+                    "select",
+                    { className: "kpb-select", value: verMode, onChange: (e) => setVerMode(e.target.value) },
+                    h("option", { value: "minor" }, "Минорная версия X.(Y+1)"),
+                    h("option", { value: "major" }, "Мажорная версия (X+1).0"),
+                    h("option", { value: "custom" }, "Указать номер X.Y вручную (например 1.0)")
+                  ),
+                  verMode === "custom"
+                    ? h("input", {
+                        className: "kpb-input",
+                        placeholder: "Например 1.0 или 2.0",
+                        value: verCustom,
+                        onChange: (e) => setVerCustom(e.target.value),
+                        required: true,
+                      })
+                    : null,
+                  h(
+                    "label",
+                    { style: { display: "flex", alignItems: "center", gap: "0.5rem", fontSize: "0.85rem" } },
+                    h("input", { type: "checkbox", checked: verInvite, onChange: (e) => setVerInvite(e.target.checked) }),
+                    "Пригласить участников предыдущей версии"
+                  ),
+                  h(
+                    "label",
+                    { style: { display: "flex", alignItems: "center", gap: "0.5rem", fontSize: "0.85rem" } },
+                    h("input", { type: "checkbox", checked: verMoveIssues, onChange: (e) => setVerMoveIssues(e.target.checked) }),
+                    "Перенести незавершённые задачи без коммитов"
+                  ),
+                  h(
+                    "div",
+                    { className: "kpb-row", style: { justifyContent: "flex-end" } },
+                    h("button", { type: "button", className: "kpb-btn", disabled: verBusy, onClick: () => setVerModal(false) }, "Отмена"),
+                    h("button", { type: "submit", className: "kpb-btn kpb-btn-primary", disabled: verBusy }, verBusy ? "Создание..." : "Создать версию")
                   )
                 )
               )
