@@ -80,7 +80,7 @@ jobs:
             *) ENDPOINT="${ENDPOINT}/backend/v1/graphql" ;;
           esac
           PAYLOAD=$(jq -n --arg repo "$REPO_URL" --arg ver "$PLUGIN_VERSION" '{
-            query: "query Verify($data: VerifyCapitalRepositoryReleaseVersionInput!) { capitalVerifyRepositoryReleaseVersion(data: $data) { ok code message legal_version release_version } }",
+            query: "query Verify($data: CapitalVerifyRepositoryReleaseVersionInput!) { capitalVerifyRepositoryReleaseVersion(data: $data) { ok code message legal_version release_version } }",
             variables: { data: { repository_url: $repo, release_version: $ver, allow_prerelease: false } }
           }')
           RESP=$(curl -sS -X POST "$ENDPOINT" \
