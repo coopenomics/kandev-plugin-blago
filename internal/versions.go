@@ -127,7 +127,7 @@ func (p *BlagoPlugin) CheckReleaseVersion(
 		return nil, err
 	}
 
-	args := []string{"version", "check", "--repo", repoURL, "--version", relVer, "--json"}
+	args := []string{"version", "check", "--repo", repoURL, "--release", relVer, "--json"}
 	if req.AllowPrerelease {
 		args = append(args, "--allow-prerelease")
 	}
