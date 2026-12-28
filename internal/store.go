@@ -742,6 +742,14 @@ func (s *Store) UpsertTaskLink(ctx context.Context, link TaskLink) error {
 	if link.UpdatedAt == "" {
 		link.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
+	if link.TaskID != "" && (link.Kind == "issue" || link.Kind == "component") {
+		if _, err := s.db.ExecContext(ctx, `
+			DELETE FROM task_links
+			WHERE kind = ? AND task_id = ? AND blago_id != ?
+		`, link.Kind, link.TaskID, link.BlagoID); err != nil {
+			return err
+		}
+	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO task_links (kind, blago_id, task_id, parent_id, updated_at)
 		VALUES (?, ?, ?, ?, ?)
@@ -841,6 +849,7 @@ func (s *Store) AddComponentTask(ctx context.Context, ct ComponentTask) error {
 		INSERT INTO component_tasks (task_id, component_blago_id, title, workflow_id, created_at)
 		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(task_id) DO UPDATE SET
+			component_blago_id = CASE WHEN excluded.component_blago_id != '' THEN excluded.component_blago_id ELSE component_tasks.component_blago_id END,
 			title = CASE WHEN excluded.title != '' THEN excluded.title ELSE component_tasks.title END,
 			workflow_id = CASE WHEN excluded.workflow_id != '' THEN excluded.workflow_id ELSE component_tasks.workflow_id END
 	`, ct.TaskID, ct.ComponentBlagoID, ct.Title, ct.WorkflowID, ct.CreatedAt)

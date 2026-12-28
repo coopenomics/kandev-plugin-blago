@@ -1073,8 +1073,20 @@ func (r pluginTestTaskReader) Get(_ context.Context, id string) (*pluginsdk.Task
 func (r pluginTestTaskReader) Create(context.Context, pluginsdk.CreateTaskInput) (*pluginsdk.Task, error) {
 	return nil, errors.New("not implemented")
 }
-func (r pluginTestTaskReader) Update(context.Context, pluginsdk.UpdateTaskInput) (*pluginsdk.Task, error) {
-	return nil, errors.New("not implemented")
+func (r pluginTestTaskReader) Update(_ context.Context, input pluginsdk.UpdateTaskInput) (*pluginsdk.Task, error) {
+	if r.h.tasks == nil {
+		return nil, errors.New("not implemented")
+	}
+	task, ok := r.h.tasks[input.ID]
+	if !ok {
+		return nil, errors.New("task not found")
+	}
+	if input.Title != nil {
+		task.Title = *input.Title
+	}
+	r.h.tasks[input.ID] = task
+	copy := task
+	return &copy, nil
 }
 func (r pluginTestTaskReader) Move(context.Context, pluginsdk.MoveTaskInput) (*pluginsdk.MoveTaskOutcome, error) {
 	return nil, errors.New("not implemented")
@@ -1400,5 +1412,155 @@ func TestExtractCleanUserMessage_SkipsOpenSpecStepPrompts(t *testing.T) {
 	userMsg := "Нужно добавить фильтрацию автопромптов этапов OpenSpec"
 	if got := extractCleanUserMessage(userMsg, ""); got != userMsg {
 		t.Fatalf("extractCleanUserMessage(userMsg) = %q, want %q", got, userMsg)
+	}
+}
+
+func TestFormatTaskTitleWithIssue_StripsForeignAndDuplicateBrackets(t *testing.T) {
+	cases := []struct {
+		name    string
+		compID  string
+		issueID string
+		title   string
+		want    string
+	}{
+		{
+			name:    "plain title",
+			compID:  "84",
+			issueID: "FD9-1",
+			title:   "Управление версиями",
+			want:    "[#84][FD9-1] Управление версиями",
+		},
+		{
+			name:    "replaces foreign component and issue prefix instead of stacking",
+			compID:  "84",
+			issueID: "FD9-1",
+			title:   "[#82][7A2-1] Управление версиями",
+			want:    "[#84][FD9-1] Управление версиями",
+		},
+		{
+			name:    "collapses already duplicated prefixes",
+			compID:  "84",
+			issueID: "FD9-1",
+			title:   "[#82][7A2-1] [#84][FD9-1] Управление версиями",
+			want:    "[#84][FD9-1] Управление версиями",
+		},
+		{
+			name:    "idempotent on canonical title",
+			compID:  "84",
+			issueID: "FD9-1",
+			title:   "[#84][FD9-1] Управление версиями",
+			want:    "[#84][FD9-1] Управление версиями",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatTaskTitleWithIssue(tc.compID, tc.issueID, tc.title); got != tc.want {
+				t.Fatalf("formatTaskTitleWithIssue(%q, %q, %q) = %q, want %q", tc.compID, tc.issueID, tc.title, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCreateIssueInBlago_RebindsWhenComponentChanges(t *testing.T) {
+	host := &pluginTestHost{
+		workflows: []pluginsdk.Workflow{{ID: "wf-1", WorkspaceID: "ws-1", Name: "По спецификации"}},
+		tasks: map[string]pluginsdk.Task{
+			"task-rebind-1": {
+				ID:          "task-rebind-1",
+				WorkspaceID: "ws-1",
+				WorkflowID:  "wf-1",
+				Title:       "[#82][7A2-1] Управление версиями",
+			},
+		},
+	}
+	p, _, _, _ := setupTestPluginWithFakeBlago(t, `echo FD9-1`, "IN_PROGRESS")
+	ctx := context.Background()
+	if err := p.store.UpdateUserAccess(ctx, "default-user", []string{"7"}, []string{"82", "84"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.UpsertComponent(ctx, Component{BlagoID: "82", ProjectBlagoID: "7", Title: "Конвейер разработки v1.1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.UpsertComponent(ctx, Component{BlagoID: "84", ProjectBlagoID: "7", Title: "Конвейер разработки v1.1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.AddComponentTask(ctx, ComponentTask{TaskID: "task-rebind-1", ComponentBlagoID: "82", Title: "[#82][7A2-1] Управление версиями", WorkflowID: "wf-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.UpsertTaskLink(ctx, TaskLink{Kind: "component", BlagoID: "82", TaskID: "task-rebind-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.UpsertTaskLink(ctx, TaskLink{Kind: "issue", BlagoID: "7A2-1", TaskID: "task-rebind-1"}); err != nil {
+		t.Fatal(err)
+	}
+	p.SetHost(host)
+
+	gotIssueID, _, err := p.CreateIssueInBlago(ctx, "default-user", "ws-1", "84", "Управление версиями", "Описание", false, "task-rebind-1")
+	if err != nil {
+		t.Fatalf("CreateIssueInBlago error: %v", err)
+	}
+	if gotIssueID != "FD9-1" {
+		t.Fatalf("issue id = %q, want FD9-1 (must not reuse 7A2-1 from component 82)", gotIssueID)
+	}
+	if got := host.tasks["task-rebind-1"].Title; got != "[#84][FD9-1] Управление версиями" {
+		t.Fatalf("task title = %q, want single clean prefix", got)
+	}
+	ct, _ := p.store.GetComponentTaskByTaskID(ctx, "task-rebind-1")
+	if ct == nil || ct.ComponentBlagoID != "84" {
+		t.Fatalf("component_task = %+v, want component 84", ct)
+	}
+	if oldLink, _ := p.store.GetTaskLink(ctx, "issue", "7A2-1"); oldLink != nil {
+		t.Fatalf("stale issue link 7A2-1 should have been removed, got %+v", oldLink)
+	}
+	if oldCompLink, _ := p.store.GetTaskLink(ctx, "component", "82"); oldCompLink != nil {
+		t.Fatalf("stale component link 82 should have been removed, got %+v", oldCompLink)
+	}
+	newLink, _ := p.store.GetIssueLinkByTaskID(ctx, "task-rebind-1")
+	if newLink == nil || newLink.BlagoID != "FD9-1" {
+		t.Fatalf("issue link = %+v, want FD9-1", newLink)
+	}
+}
+
+func TestMaybeAutoTitleComponentTask_RespectsManualRebindInTitle(t *testing.T) {
+	host := &pluginTestHost{
+		workflows: []pluginsdk.Workflow{{ID: "wf-1", WorkspaceID: "ws-1", Name: "По спецификации"}},
+		tasks: map[string]pluginsdk.Task{
+			"task-manual-rebind": {
+				ID:          "task-manual-rebind",
+				WorkspaceID: "ws-1",
+				WorkflowID:  "wf-1",
+				Title:       "[#84][FD9-1] Управление версиями",
+			},
+		},
+	}
+	p, _, _, _ := setupTestPluginWithFakeBlago(t, `echo SHOULD_NOT_RUN`, "IN_PROGRESS")
+	ctx := context.Background()
+	comp82 := Component{BlagoID: "82", ProjectBlagoID: "7", Title: "Конвейер разработки v1.1"}
+	comp84 := Component{BlagoID: "84", ProjectBlagoID: "7", Title: "Конвейер разработки v1.1"}
+	_ = p.store.UpsertComponent(ctx, comp82)
+	_ = p.store.UpsertComponent(ctx, comp84)
+	_ = p.store.AddComponentTask(ctx, ComponentTask{TaskID: "task-manual-rebind", ComponentBlagoID: "82", Title: "[#82][7A2-1] Управление версиями", WorkflowID: "wf-1"})
+	_ = p.store.UpsertTaskLink(ctx, TaskLink{Kind: "component", BlagoID: "82", TaskID: "task-manual-rebind"})
+	_ = p.store.UpsertTaskLink(ctx, TaskLink{Kind: "issue", BlagoID: "7A2-1", TaskID: "task-manual-rebind"})
+	p.SetHost(host)
+
+	taskCopy := host.tasks["task-manual-rebind"]
+	updated := p.maybeAutoTitleComponentTask(ctx, &comp82, &taskCopy, "")
+	if updated != "" {
+		t.Fatalf("expected no title overwrite when manually rebound to #84/FD9-1, got %q", updated)
+	}
+	if got := host.tasks["task-manual-rebind"].Title; got != "[#84][FD9-1] Управление версиями" {
+		t.Fatalf("title mutated to %q", got)
+	}
+	ct, _ := p.store.GetComponentTaskByTaskID(ctx, "task-manual-rebind")
+	if ct == nil || ct.ComponentBlagoID != "84" {
+		t.Fatalf("expected component_task rebound to 84, got %+v", ct)
+	}
+	link, _ := p.store.GetIssueLinkByTaskID(ctx, "task-manual-rebind")
+	if link == nil || link.BlagoID != "FD9-1" {
+		t.Fatalf("expected issue link rebound to FD9-1, got %+v", link)
+	}
+	if oldLink, _ := p.store.GetTaskLink(ctx, "issue", "7A2-1"); oldLink != nil {
+		t.Fatalf("expected stale 7A2-1 link deleted, got %+v", oldLink)
 	}
 }

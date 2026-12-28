@@ -530,8 +530,7 @@ func (p *BlagoPlugin) listHydratedComponentTasks(ctx context.Context, workspaceI
 				defaultTitle := truncateTaskTitle(fmt.Sprintf("[#%s] %s", comp.BlagoID, comp.Title))
 				curTitle := strings.TrimSpace(t.Title)
 				linkedID := taskIssues[ct.TaskID]
-				needsIssue := linkedID == ""
-				if curTitle == defaultTitle || needsIssue || !strings.Contains(curTitle, "[#"+comp.BlagoID+"]") || (linkedID != "" && !strings.Contains(curTitle, "["+linkedID+"]")) {
+				if needsTaskTitleNormalization(curTitle, defaultTitle, comp.BlagoID, linkedID) {
 					p.scheduleAutoTitle(comp.BlagoID, t.ID, "")
 				}
 			}
@@ -645,7 +644,6 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 	}
 	defaultTitle := truncateTaskTitle(fmt.Sprintf("[#%s] %s", comp.BlagoID, comp.Title))
 	curTitle := strings.TrimSpace(t.Title)
-	isDefault := curTitle == defaultTitle
 
 	existingLink, _ := p.store.GetIssueLinkByTaskID(ctx, t.ID)
 	linkedIssueID := ""
@@ -653,11 +651,43 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 		linkedIssueID = existingLink.BlagoID
 	}
 
+	// If the user or agent explicitly moved the task to another known component in its title
+	// (e.g. "[#84][FD9-1] ..." while blago.db still holds stale "[#82][7A2-1]"), rebind the
+	// store to the new component/issue instead of overwriting or prepending stale prefixes.
+	titleCompIDs, titleIssueIDs, _ := extractLeadingBrackets(curTitle)
+	if len(titleCompIDs) == 1 && titleCompIDs[0] != comp.BlagoID {
+		if reboundComp, rerr := p.store.GetComponent(ctx, titleCompIDs[0]); rerr == nil && reboundComp != nil {
+			comp = reboundComp
+			defaultTitle = truncateTaskTitle(fmt.Sprintf("[#%s] %s", comp.BlagoID, comp.Title))
+			_ = p.store.AddComponentTask(ctx, ComponentTask{
+				TaskID:           t.ID,
+				ComponentBlagoID: comp.BlagoID,
+				Title:            curTitle,
+				WorkflowID:       t.WorkflowID,
+			})
+			_ = p.store.UpsertTaskLink(ctx, TaskLink{
+				Kind:    "component",
+				BlagoID: comp.BlagoID,
+				TaskID:  t.ID,
+			})
+			if len(titleIssueIDs) == 1 && titleIssueIDs[0] != "" {
+				linkedIssueID = titleIssueIDs[0]
+				_ = p.store.UpsertTaskLink(ctx, TaskLink{
+					Kind:    "issue",
+					BlagoID: linkedIssueID,
+					TaskID:  t.ID,
+				})
+				_ = p.store.BindActiveShiftTaskActivityIssue(ctx, t.ID, linkedIssueID)
+			} else {
+				linkedIssueID = ""
+			}
+		}
+	}
+
+	isDefault := curTitle == defaultTitle
 	wfName := p.resolveWorkflowName(ctx, t.WorkspaceID, t.WorkflowID)
 	needsIssue := linkedIssueID == ""
-	hasCompPrefix := strings.Contains(curTitle, "[#"+comp.BlagoID+"]")
-	hasIssuePrefix := linkedIssueID == "" || strings.Contains(curTitle, "["+linkedIssueID+"]")
-	if !isDefault && !needsIssue && hasCompPrefix && hasIssuePrefix {
+	if !needsTaskTitleNormalization(curTitle, defaultTitle, comp.BlagoID, linkedIssueID) {
 		return ""
 	}
 
@@ -779,6 +809,44 @@ func (p *BlagoPlugin) maybeAutoTitleComponentTask(ctx context.Context, comp *Com
 	return newTitle
 }
 
+var (
+	leadingCompBracketRE  = regexp.MustCompile(`^\[#(\d+)\]\s*`)
+	leadingIssueBracketRE = regexp.MustCompile(`^\[([A-Z0-9]{2,6}-\d+)\]\s*`)
+)
+
+func extractLeadingBrackets(title string) (compIDs []string, issueIDs []string, clean string) {
+	s := strings.TrimSpace(title)
+	for {
+		if m := leadingCompBracketRE.FindStringSubmatchIndex(s); m != nil && m[0] == 0 {
+			compIDs = append(compIDs, s[m[2]:m[3]])
+			s = strings.TrimSpace(s[m[1]:])
+			continue
+		}
+		if m := leadingIssueBracketRE.FindStringSubmatchIndex(s); m != nil && m[0] == 0 {
+			issueIDs = append(issueIDs, s[m[2]:m[3]])
+			s = strings.TrimSpace(s[m[1]:])
+			continue
+		}
+		break
+	}
+	return compIDs, issueIDs, s
+}
+
+func needsTaskTitleNormalization(curTitle, defaultTitle, compID, linkedIssueID string) bool {
+	curTitle = strings.TrimSpace(curTitle)
+	if curTitle == defaultTitle || linkedIssueID == "" {
+		return true
+	}
+	titleCompIDs, titleIssueIDs, _ := extractLeadingBrackets(curTitle)
+	if len(titleCompIDs) != 1 || titleCompIDs[0] != compID {
+		return true
+	}
+	if len(titleIssueIDs) != 1 || titleIssueIDs[0] != linkedIssueID {
+		return true
+	}
+	return false
+}
+
 func stripTitleBrackets(title, compID, issueID string) string {
 	s := strings.TrimSpace(title)
 	for {
@@ -788,6 +856,12 @@ func stripTitleBrackets(title, compID, issueID string) string {
 		}
 		if issueID != "" && strings.HasPrefix(trimmed, "["+issueID+"]") {
 			trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "["+issueID+"]"))
+		}
+		if loc := leadingCompBracketRE.FindStringIndex(trimmed); loc != nil && loc[0] == 0 {
+			trimmed = strings.TrimSpace(trimmed[loc[1]:])
+		}
+		if loc := leadingIssueBracketRE.FindStringIndex(trimmed); loc != nil && loc[0] == 0 {
+			trimmed = strings.TrimSpace(trimmed[loc[1]:])
 		}
 		if trimmed == s {
 			break
@@ -849,18 +923,28 @@ func truncateTaskTitle(s string) string {
 }
 
 func formatTaskTitleWithIssue(compID, issueID, title string) string {
-	t := strings.TrimSpace(title)
-	if issueID != "" && !strings.Contains(t, issueID) {
-		if strings.HasPrefix(t, "[#"+compID+"]") {
-			rest := strings.TrimSpace(strings.TrimPrefix(t, "[#"+compID+"]"))
-			return truncateTaskTitle(fmt.Sprintf("[#%s][%s] %s", compID, issueID, rest))
+	compID = strings.TrimSpace(compID)
+	issueID = strings.TrimSpace(issueID)
+	clean := stripTitleBrackets(title, compID, issueID)
+	switch {
+	case compID != "" && issueID != "":
+		if clean == "" {
+			return truncateTaskTitle(fmt.Sprintf("[#%s][%s]", compID, issueID))
 		}
-		return truncateTaskTitle(fmt.Sprintf("[#%s][%s] %s", compID, issueID, t))
+		return truncateTaskTitle(fmt.Sprintf("[#%s][%s] %s", compID, issueID, clean))
+	case compID != "":
+		if clean == "" {
+			return truncateTaskTitle(fmt.Sprintf("[#%s]", compID))
+		}
+		return truncateTaskTitle(fmt.Sprintf("[#%s] %s", compID, clean))
+	case issueID != "":
+		if clean == "" {
+			return truncateTaskTitle(fmt.Sprintf("[%s]", issueID))
+		}
+		return truncateTaskTitle(fmt.Sprintf("[%s] %s", issueID, clean))
+	default:
+		return truncateTaskTitle(clean)
 	}
-	if !strings.Contains(t, "#"+compID) {
-		return truncateTaskTitle(fmt.Sprintf("[#%s] %s", compID, t))
-	}
-	return truncateTaskTitle(t)
 }
 
 var (
@@ -1599,10 +1683,16 @@ func (p *BlagoPlugin) CreateIssueInBlago(ctx context.Context, userID, workspaceI
 		return "", nil, err
 	}
 	linkToTaskID = strings.TrimSpace(linkToTaskID)
-	// If this BLAGODEV task is already linked to a Blagorost issue, reuse it to avoid duplicates.
+	// If this BLAGODEV task is already linked to a Blagorost issue in the SAME component,
+	// reuse it to avoid duplicates. When called for a different component (e.g. component was
+	// recreated/moved), create the new issue and rebind the task instead of returning a stale ID.
 	if !createSubtask && linkToTaskID != "" {
 		if existingLink, lerr := p.store.GetIssueLinkByTaskID(ctx, linkToTaskID); lerr == nil && existingLink != nil && existingLink.BlagoID != "" {
-			return existingLink.BlagoID, nil, nil
+			ct, _ := p.store.GetComponentTaskByTaskID(ctx, linkToTaskID)
+			sameComponent := ct == nil || ct.ComponentBlagoID == "" || ct.ComponentBlagoID == componentID
+			if sameComponent {
+				return existingLink.BlagoID, nil, nil
+			}
 		}
 	}
 	// Idempotency guard: if an issue with the exact same title already exists in this component, link & return it instead of creating a duplicate.
@@ -1666,6 +1756,13 @@ func (p *BlagoPlugin) linkIssueToTask(ctx context.Context, componentID, issueID,
 	if issueID == "" || taskID == "" {
 		return
 	}
+	if componentID != "" {
+		_ = p.store.UpsertTaskLink(ctx, TaskLink{
+			Kind:    "component",
+			BlagoID: componentID,
+			TaskID:  taskID,
+		})
+	}
 	_ = p.store.UpsertTaskLink(ctx, TaskLink{
 		Kind:    "issue",
 		BlagoID: issueID,
@@ -1674,18 +1771,29 @@ func (p *BlagoPlugin) linkIssueToTask(ctx context.Context, componentID, issueID,
 	_ = p.store.BindActiveShiftTaskActivityIssue(ctx, taskID, issueID)
 	host := p.Host()
 	if host == nil {
-		return
-	}
-	if t, err := host.Tasks().Get(ctx, taskID); err == nil && t != nil && !strings.Contains(t.Title, issueID) {
-		newTitle := formatTaskTitleWithIssue(componentID, issueID, t.Title)
-		if _, uerr := host.Tasks().Update(ctx, pluginsdk.UpdateTaskInput{
-			ID:    taskID,
-			Title: &newTitle,
-		}); uerr == nil {
+		if componentID != "" {
 			_ = p.store.AddComponentTask(ctx, ComponentTask{
 				TaskID:           taskID,
 				ComponentBlagoID: componentID,
-				Title:            newTitle,
+			})
+		}
+		return
+	}
+	if t, err := host.Tasks().Get(ctx, taskID); err == nil && t != nil {
+		newTitle := formatTaskTitleWithIssue(componentID, issueID, t.Title)
+		if newTitle != "" && newTitle != strings.TrimSpace(t.Title) {
+			if _, uerr := host.Tasks().Update(ctx, pluginsdk.UpdateTaskInput{
+				ID:    taskID,
+				Title: &newTitle,
+			}); uerr == nil {
+				t.Title = newTitle
+			}
+		}
+		if componentID != "" {
+			_ = p.store.AddComponentTask(ctx, ComponentTask{
+				TaskID:           taskID,
+				ComponentBlagoID: componentID,
+				Title:            t.Title,
 				WorkflowID:       t.WorkflowID,
 			})
 		}
@@ -1853,18 +1961,22 @@ func (p *BlagoPlugin) HandleTaskEvent(ctx context.Context, ev *pluginsdk.Event) 
 			}
 		}
 	}
+	scheduledAutoTitle := false
 	if ct, cerr := p.store.GetComponentTaskByTaskID(ctx, taskID); cerr == nil && ct != nil {
 		if activityCompID == "" {
 			activityCompID = ct.ComponentBlagoID
 		}
 		p.scheduleAutoTitle(ct.ComponentBlagoID, taskID, candidateMsg)
+		scheduledAutoTitle = true
 	}
 	if link, err := p.store.GetTaskLinkByTaskID(ctx, taskID); err == nil && link != nil {
 		if link.Kind == "component" {
 			if activityCompID == "" {
 				activityCompID = link.BlagoID
 			}
-			p.scheduleAutoTitle(link.BlagoID, taskID, candidateMsg)
+			if !scheduledAutoTitle {
+				p.scheduleAutoTitle(link.BlagoID, taskID, candidateMsg)
+			}
 		} else if link.Kind == "issue" {
 			if activityIssueID == "" {
 				activityIssueID = strings.TrimSpace(link.BlagoID)
