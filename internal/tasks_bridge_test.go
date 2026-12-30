@@ -68,6 +68,8 @@ func TestMapKandevTransitionToBlago(t *testing.T) {
 		{"openspec spec", "task.moved", "TODO", "Спецификация", "IN_PROGRESS"},
 		{"openspec dev", "task.moved", "TODO", "Дев (PR + CI)", "IN_PROGRESS"},
 		{"openspec audit", "task.moved", "TODO", "Аудит", "ON_REVIEW"},
+		{"double audit 1", "task.moved", "TODO", "Аудит 1", "ON_REVIEW"},
+		{"double audit 2", "task.moved", "TODO", "Аудит 2", "ON_REVIEW"},
 		{"openspec testnet", "task.moved", "TODO", "Тестнет", "IN_PROGRESS"},
 		{"openspec prod", "task.moved", "TODO", "Прод", "IN_PROGRESS"},
 		{"openspec done", "task.moved", "COMPLETED", "Готово", "DONE"},
@@ -79,6 +81,28 @@ func TestMapKandevTransitionToBlago(t *testing.T) {
 					tc.eventType, tc.state, tc.stepName, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestSelectDefaultWorkflow(t *testing.T) {
+	allWfs := []pluginsdk.Workflow{
+		{ID: "wf-dev", Name: "Development"},
+		{ID: "wf-full", Name: "Полный релиз (BMAD → Прод)"},
+		{ID: "wf-sub", Name: "Подзадача релиза (Авто-аудит)"},
+	}
+	if got := selectDefaultWorkflow(allWfs, true); got == nil || got.ID != "wf-sub" {
+		t.Fatalf("preferSubtask=true with release subtask wf = %+v, want wf-sub", got)
+	}
+	if got := selectDefaultWorkflow(allWfs, false); got == nil || got.ID != "wf-full" {
+		t.Fatalf("preferSubtask=false = %+v, want wf-full", got)
+	}
+
+	noSubWfs := []pluginsdk.Workflow{
+		{ID: "wf-full", Name: "Полный релиз (BMAD → Прод)"},
+		{ID: "wf-dev", Name: "Development"},
+	}
+	if got := selectDefaultWorkflow(noSubWfs, true); got == nil || got.ID != "wf-dev" {
+		t.Fatalf("preferSubtask=true fallback = %+v, want wf-dev", got)
 	}
 }
 

@@ -1263,7 +1263,32 @@ func (p *BlagoPlugin) createSubtaskForIssue(
 	return created, nil
 }
 
-func (p *BlagoPlugin) pickDefaultWorkflow(ctx context.Context, workspaceID string, preferDevelopment bool) (*pluginsdk.Workflow, error) {
+func selectDefaultWorkflow(wfs []pluginsdk.Workflow, preferSubtaskWorkflow bool) *pluginsdk.Workflow {
+	if len(wfs) == 0 {
+		return nil
+	}
+	if preferSubtaskWorkflow {
+		for i := range wfs {
+			if strings.Contains(strings.ToLower(wfs[i].Name), "подзадача релиза") {
+				return &wfs[i]
+			}
+		}
+		for i := range wfs {
+			if strings.EqualFold(wfs[i].Name, "Development") {
+				return &wfs[i]
+			}
+		}
+	} else {
+		for i := range wfs {
+			if strings.Contains(strings.ToLower(wfs[i].Name), "полный релиз") {
+				return &wfs[i]
+			}
+		}
+	}
+	return &wfs[0]
+}
+
+func (p *BlagoPlugin) pickDefaultWorkflow(ctx context.Context, workspaceID string, preferSubtaskWorkflow bool) (*pluginsdk.Workflow, error) {
 	host := p.Host()
 	if host == nil {
 		return nil, errors.New("plugin host is not connected")
@@ -1275,20 +1300,7 @@ func (p *BlagoPlugin) pickDefaultWorkflow(ctx context.Context, workspaceID strin
 	if len(wfs) == 0 {
 		return nil, errors.New("в воркспейсе нет доступных Workflows")
 	}
-	if preferDevelopment {
-		for i := range wfs {
-			if strings.EqualFold(wfs[i].Name, "Development") {
-				return &wfs[i], nil
-			}
-		}
-	} else {
-		for i := range wfs {
-			if strings.Contains(strings.ToLower(wfs[i].Name), "полный релиз") {
-				return &wfs[i], nil
-			}
-		}
-	}
-	return &wfs[0], nil
+	return selectDefaultWorkflow(wfs, preferSubtaskWorkflow), nil
 }
 
 type taskRepoRef struct {
